@@ -9,8 +9,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use std::{path::PathBuf, sync::Arc};
 use telegram_core::{
     Command,
+    media::SelectedProfilePhoto,
     self_profile::{Command as C, Event as E, Field, Outcome, Snapshot, Value},
     settings::SettingsCommand,
 };
@@ -30,9 +32,12 @@ impl ProfileUi {
         self.flow.is_some()
     }
     pub(super) fn pending(&self) -> bool {
-        self.flow
-            .as_ref()
-            .is_some_and(|f| matches!(f.phase, Phase::Pending))
+        self.flow.as_ref().is_some_and(|f| {
+            matches!(
+                f.phase,
+                Phase::Pending | Phase::PhotoPending { .. } | Phase::Photo { picking: true, .. }
+            )
+        })
     }
 }
 struct Flow {
@@ -80,6 +85,7 @@ impl Fields {
                     _changed: changed,
                 }
             }
+            Value::Photo(_) => unreachable!("photo has a separate reviewed-image editor"),
             Value::Bio(text) => {
                 let input = cx.new(|cx| {
                     TextareaState::new(w, cx)
@@ -128,8 +134,30 @@ impl Fields {
         }
     }
 }
+struct PickedPhoto {
+    proof: SelectedProfilePhoto,
+    preview: Arc<RenderImage>,
+}
+fn pick_profile_photo(path: PathBuf) -> Result<PickedPhoto, &'static str> {
+    let (proof, p) = SelectedProfilePhoto::select_jpeg(&path)?;
+    let mut rgba = image::RgbaImage::from_raw(p.width, p.height, p.rgba)
+        .ok_or("The photo preview is invalid.")?;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(PickedPhoto {
+        proof,
+        preview: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+    })
+}
 enum Phase {
     Loading,
+    Photo {
+        base: Snapshot,
+        selected: Option<PickedPhoto>,
+        picking: bool,
+        error: Option<String>,
+    },
     Editing {
         base: Snapshot,
         fields: Fields,
@@ -145,6 +173,10 @@ enum Phase {
         desired: Value,
     },
     Pending,
+    PhotoPending {
+        preview: Arc<RenderImage>,
+        dimension: u32,
+    },
     Finished(Outcome),
 }
 fn title(field: Field) -> &'static str {
@@ -152,6 +184,7 @@ fn title(field: Field) -> &'static str {
         Field::Name => "Your name",
         Field::Bio => "Your bio",
         Field::Username => "Your username",
+        Field::Photo => "Your profile photo",
     }
 }
 fn value_labels(value: &Value, cx: &App) -> impl IntoElement {
@@ -181,6 +214,17 @@ fn value_labels(value: &Value, cx: &App) -> impl IntoElement {
             } else {
                 format!("@{s}")
             },
+            cx,
+        )),
+        Value::Photo(photo) => v_flex().child(detail(
+            "Current main photo",
+            match photo.main {
+                None => "Not set",
+                Some(_) if photo.sticker => "Sticker-based photo",
+                Some(p) if p.animated => "Animated photo",
+                Some(_) => "Static photo",
+            }
+            .into(),
             cx,
         )),
         Value::Bio(text) => v_flex().child(detail(
@@ -222,6 +266,25 @@ fn edit_field(
                     state.read(cx).value().chars().count()
                 )),
         )
+}
+fn choose_photo_button(
+    generation: u64,
+    serial: u64,
+    selected: bool,
+    picking: bool,
+    cx: &mut Context<Desktop>,
+) -> impl IntoElement {
+    Button::new("choose-own-photo")
+        .outline()
+        .when(selected, |b| b.small())
+        .label(if selected {
+            "Choose again…"
+        } else {
+            "Choose JPEG…"
+        })
+        .accessibility_label("Choose a square JPEG profile photo")
+        .disabled(picking)
+        .on_click(cx.listener(move |app, _, w, cx| app.choose_own_photo(generation, serial, w, cx)))
 }
 impl Desktop {
     pub(super) fn profile_media_busy(&self) -> bool {
@@ -322,13 +385,26 @@ impl Desktop {
                                     && matches!(&base.value, Value::Username(s) if s.is_empty() || base.value.valid(None))
                                 || field == Field::Bio
                                     && base.bio_limit.is_some_and(|n| (1..=4096).contains(&n))
-                                    && base.value.valid(Some(4096))) =>
+                                    && base.value.valid(Some(4096))
+                                || field == Field::Photo
+                                    && base.bio_limit.is_none()
+                                    && matches!(&base.value,Value::Photo(p) if p.main.is_none_or(|m|m.id!=0) && p.public!=Some(0))) =>
                     {
                         if let Value::Bio(text) = &base.value {
                             p.bio = Some(text.clone());
                         }
-                        let fields = Fields::new(&base, w, cx);
-                        flow.phase = Phase::Editing { base, fields };
+                        if field == Field::Photo {
+                            flow.phase = Phase::Photo {
+                                base,
+                                selected: None,
+                                picking: false,
+                                error: None,
+                            };
+                            self.navigation.settings.focus(w, cx);
+                        } else {
+                            let fields = Fields::new(&base, w, cx);
+                            flow.phase = Phase::Editing { base, fields };
+                        }
                     }
                     Err(reason) => flow.phase = Phase::Finished(Outcome::Rejected(reason)),
                     _ => {
@@ -373,11 +449,12 @@ impl Desktop {
                 mut outcome,
             } if serial == flow.serial => {
                 if matches!(&outcome, Outcome::Verified(_) | Outcome::Unverified(_))
-                    && !matches!(flow.phase, Phase::Pending)
+                    && !matches!(flow.phase, Phase::Pending | Phase::PhotoPending { .. })
                 {
                     return;
                 }
-                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field) {
+                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field || matches!(v,Value::Photo(p) if p.sticker || p.main.is_none_or(|m|m.id==0||m.animated)))
+                {
                     outcome = Outcome::Unverified(
                         "The updated profile field could not be verified. Refresh account details."
                             .into(),
@@ -398,6 +475,169 @@ impl Desktop {
             _ => return,
         }
         cx.notify();
+    }
+    fn choose_own_photo(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace_ready()
+            || self.contact_management.busy()
+            || self.block_user.busy()
+            || self.profile_media_busy()
+            || w.has_active_dialog(cx)
+            || w.has_active_sheet(cx)
+        {
+            return;
+        }
+        let Some(flow) = self
+            .settings
+            .view
+            .as_mut()
+            .filter(|v| v.generation == generation && v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_mut())
+            .filter(|f| f.serial == serial && f.field == Field::Photo)
+        else {
+            return;
+        };
+        let Phase::Photo {
+            selected,
+            picking,
+            error,
+            ..
+        } = &mut flow.phase
+        else {
+            return;
+        };
+        if *picking {
+            return;
+        }
+        *selected = None;
+        *picking = true;
+        *error = None;
+        let epoch = self.session_id();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose your square profile JPEG".into()),
+        });
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(w, async move |view, acx| {
+            let result = match picker.await {
+                Ok(Ok(None)) => Ok(None),
+                Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                    let path = paths.remove(0);
+                    executor
+                        .spawn(async move { pick_profile_photo(path).map(Some) })
+                        .await
+                }
+                Ok(Ok(Some(_))) => Err("Choose exactly one JPEG."),
+                _ => Err("Could not open the file picker."),
+            };
+            let _ = view.update_in(acx, |this, w, cx| {
+                if this.session_id() != epoch || !this.workspace_ready() {
+                    return;
+                }
+                let Some(flow) = this
+                    .settings
+                    .view
+                    .as_mut()
+                    .filter(|v| v.generation == generation && v.tab == Tab::Account)
+                    .and_then(|v| v.self_profile.flow.as_mut())
+                    .filter(|f| f.serial == serial && f.field == Field::Photo)
+                else {
+                    return;
+                };
+                let Phase::Photo {
+                    selected,
+                    picking,
+                    error,
+                    ..
+                } = &mut flow.phase
+                else {
+                    return;
+                };
+                if !*picking {
+                    return;
+                }
+                *picking = false;
+                match result {
+                    Ok(photo) => *selected = photo,
+                    Err(reason) => *error = Some(reason.into()),
+                }
+                this.navigation.settings.focus(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn confirm_own_photo(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace_ready()
+            || self.contact_management.busy()
+            || self.block_user.busy()
+            || self.profile_media_busy()
+            || w.has_active_dialog(cx)
+            || w.has_active_sheet(cx)
+        {
+            return;
+        }
+        let Some(flow) = self
+            .settings
+            .view
+            .as_ref()
+            .filter(|v| v.generation == generation && v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_ref())
+            .filter(|f| f.serial == serial && f.field == Field::Photo)
+        else {
+            return;
+        };
+        let Phase::Photo {
+            base,
+            selected: Some(photo),
+            picking: false,
+            ..
+        } = &flow.phase
+        else {
+            return;
+        };
+        let (base, proof, preview, dimension) = (
+            base.clone(),
+            photo.proof.clone(),
+            photo.preview.clone(),
+            photo.proof.dimension(),
+        );
+        if self.command(
+            Command::Settings(SettingsCommand::SelfProfile {
+                generation,
+                action: C::ConfirmPhoto {
+                    serial,
+                    base,
+                    photo: proof,
+                },
+            }),
+            cx,
+        ) {
+            self.settings
+                .view
+                .as_mut()
+                .unwrap()
+                .self_profile
+                .flow
+                .as_mut()
+                .unwrap()
+                .phase = Phase::PhotoPending { preview, dimension };
+            cx.notify();
+        }
     }
     fn review_self_profile(
         &mut self,
@@ -616,6 +856,33 @@ impl Desktop {
             _ => None,
         }
     }
+    #[cfg(all(test, feature = "ui-tests", unix))]
+    pub(crate) fn own_photo_visual_fixture(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let Some(flow) = self
+            .settings
+            .view
+            .as_mut()
+            .filter(|v| v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_mut())
+        else {
+            return Err("Open verified profile photo editor first.");
+        };
+        let Phase::Photo {
+            selected,
+            picking: false,
+            ..
+        } = &mut flow.phase
+        else {
+            return Err("No current profile photo review.");
+        };
+        *selected = Some(pick_profile_photo(path)?);
+        cx.notify();
+        Ok(())
+    }
     pub(super) fn self_profile_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let v = self.settings.view.as_ref().unwrap();
         let flow = v.self_profile.flow.as_ref().unwrap();
@@ -633,8 +900,47 @@ impl Desktop {
                         .child("Checking your current Telegram profile…"),
                 );
             }
+            Phase::Photo {
+                base,
+                selected,
+                picking,
+                error,
+            } => {
+                panel = panel.child(value_labels(&base.value, cx));
+                if let Some(p) = selected {
+                    panel = panel.child(h_flex().items_start().gap_3()
+                        .child(div().id("own-photo-preview").test_support().role(Role::Image).aria_label("Prepared profile JPEG preview")
+                            .child(img(p.preview.clone()).size(rems(9.)).object_fit(ObjectFit::Contain)))
+                        .child(v_flex().min_w_0().flex_1().gap_1()
+                            .child(div().text_sm().font_semibold().child("Selected photo"))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!("{} × {} pixels",p.proof.dimension(),p.proof.dimension())))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Image metadata removed"))
+                            .child(h_flex().pt_1().child(choose_photo_button(generation,serial,true,*picking,cx)))))
+                        .child(div().text_sm().child("Uploads this main photo to Telegram. Photo privacy settings stay unchanged. Telegram may process it."));
+                } else {
+                    panel = panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child("Choose a square JPEG, 160–1280 pixels. Sedge prepares a copy without image metadata."));
+                }
+                if *picking {
+                    panel = panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Waiting for the file picker…"),
+                    );
+                }
+                if let Some(error) = error {
+                    panel = panel.child(
+                        div()
+                            .id("own-photo-error")
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error.clone()),
+                    );
+                }
+            }
             Phase::Editing { base, fields } => {
-                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported."}));
+                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported.",Field::Photo=>unreachable!("photo editor") }));
                 match fields {
                     Fields::Name { first, last, .. } => {
                         panel = panel
@@ -718,6 +1024,12 @@ impl Desktop {
                     )
                     .child(value_labels(desired, cx));
             }
+            Phase::PhotoPending { preview, dimension } => {
+                panel = panel.child(div().id("own-photo-preview").test_support().role(Role::Image).aria_label("Submitted profile JPEG preview")
+                    .child(img(preview.clone()).size(rems(9.)).object_fit(ObjectFit::Contain)))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{} × {} pixels",dimension,dimension)))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Rechecking your profile and waiting for Telegram to confirm the photo…"));
+            }
             Phase::Pending => {
                 panel = panel.child(
                     div()
@@ -728,6 +1040,10 @@ impl Desktop {
             }
             Phase::Finished(result) => {
                 let (text, error) = match result {
+                    Outcome::Verified(Value::Photo(_)) => (
+                        "Telegram confirmed the upload and reports a new static main profile photo. The processed image was not independently downloaded.".into(),
+                        false,
+                    ),
                     Outcome::Verified(_) => (
                         "Telegram accepted the change and its current profile matches.".into(),
                         false,
@@ -750,17 +1066,40 @@ impl Desktop {
                 );
             }
         }
-        if !matches!(flow.phase, Phase::Pending) {
+        if !matches!(flow.phase, Phase::Pending | Phase::PhotoPending { .. }) {
             let done = matches!(flow.phase, Phase::Finished(_));
             let close = Button::new("close-profile-editor")
                 .label(if done { "Done" } else { "Cancel" })
                 .when(done, |b| b.primary())
                 .when(!done, |b| b.ghost())
+                .disabled(matches!(flow.phase, Phase::Photo { picking: true, .. }))
                 .on_click(
                     cx.listener(move |v, _, w, cx| v.close_self_profile(generation, serial, w, cx)),
                 );
-            let mut footer = h_flex().flex_wrap().justify_end().gap_2().child(close);
+            let mut footer = h_flex().flex_wrap().justify_end().gap_2();
+            if let Phase::Photo {
+                selected: None,
+                picking,
+                ..
+            } = &flow.phase
+            {
+                footer = footer.child(choose_photo_button(generation, serial, false, *picking, cx));
+            }
+            footer = footer.child(close);
             match &flow.phase {
+                Phase::Photo {
+                    selected, picking, ..
+                } => {
+                    footer = footer.child(
+                        Button::new("confirm-own-photo")
+                            .primary()
+                            .label("Set profile photo")
+                            .disabled(selected.is_none() || *picking)
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.confirm_own_photo(generation, serial, w, cx)
+                            })),
+                    );
+                }
                 Phase::Editing { base, fields } => {
                     let can_review = fields.value(cx).is_some_and(|value| base.accepts(&value));
                     footer = footer.child(

@@ -57,6 +57,8 @@ impl Operation {
 pub(super) struct Settings {
     generation: u64,
     workspace: Option<Workspace>,
+    // On a missing terminal reply, TDLib may still own the upload path.
+    unsettled_photo: Option<crate::staging::Stage>,
 }
 struct Workspace {
     self_profile: self_profile_state::SelfProfile,
@@ -83,12 +85,13 @@ struct Phase {
 }
 impl Settings {
     pub(super) fn switch_busy(&self) -> bool {
-        self.workspace.as_ref().is_some_and(|w| {
-            w.phase.is_some()
-                || w.self_profile.switch_busy()
-                || w.blocked.busy()
-                || w.privacy.busy()
-        })
+        self.unsettled_photo.is_some()
+            || self.workspace.as_ref().is_some_and(|w| {
+                w.phase.is_some()
+                    || w.self_profile.switch_busy()
+                    || w.blocked.busy()
+                    || w.privacy.busy()
+            })
     }
 
     pub(super) fn export_scope_blocked(&self) -> bool {
@@ -249,6 +252,9 @@ impl State {
             && !self.account.signing_out()
             && self.settings.generation == g
             && self.settings.workspace.is_some()
+    }
+    pub(super) fn release_closed_profile_photo(&mut self) {
+        self.settings.unsettled_photo = None;
     }
     pub(super) fn close_settings(&mut self) {
         self.finish_self_profile_on_close();

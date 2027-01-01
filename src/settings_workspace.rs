@@ -892,6 +892,11 @@ impl Desktop {
                                     })),
                             ),
                     )
+                    .child(h_flex().gap_3().items_start()
+                        .child(div().flex_1().min_w_0().child(detail("Profile photo", "Set a static main photo".into(), cx)))
+                        .child(Button::new("edit-own-photo").small().ghost().label("Change…").accessibility_label("Change your main profile photo")
+                            .disabled(v.busy() || person_busy || media_busy || v.self_profile.requires_refresh)
+                            .on_click(cx.listener(move |app, _, w, cx| app.begin_self_profile(generation, telegram_core::self_profile::Field::Photo,w,cx)))))
                     .child(
                         h_flex()
                             .gap_3()

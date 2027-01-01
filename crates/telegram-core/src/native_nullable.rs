@@ -71,10 +71,14 @@ fn chat(v: &mut Value) {
     child(v, "last_message", message);
 }
 fn user(v: &mut Value) {
-    nulls(v, "user", &["usernames"]);
+    nulls(v, "user", &["usernames", "profile_photo"]);
 }
 fn full_user(v: &mut Value) {
-    nulls(v, "userFullInfo", &["block_list"]);
+    nulls(
+        v,
+        "userFullInfo",
+        &["block_list", "photo", "personal_photo", "public_photo"],
+    );
 }
 fn forum_topic(v: &mut Value) {
     if !typed(v, "forumTopic") {

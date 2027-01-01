@@ -625,3 +625,7 @@ fn username_change_in_queue_cancels_before_transport_and_old_check_cannot_be_rep
     wire_reply(&mut s, &q, json!({"@type":"checkChatUsernameResultOk"}));
     assert!(matches!(outcome(&s), Some(Outcome::Rejected(_))));
 }
+
+#[cfg(unix)]
+#[path = "self_photo_tests.rs"]
+mod self_photo_tests;

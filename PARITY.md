@@ -26,7 +26,10 @@ mode and profile storage (authenticated Test DC round trip NOT_RUN), own account
 settings with verified revocation, reviewed own name/bio edits (correlated TDLib
 acknowledgement and current native profile verification), simple primary username creation/replacement
 (explicit availability check, separate review and matching native readback; no removal, aliases
-or collectibles; authenticated acceptance NOT_RUN), and explicit ordinary-peer static profile-photo history (bounded pages and one
+or collectibles; authenticated acceptance NOT_RUN), reviewed own static main photo
+from one local square JPEG, with metadata-free preview, correlated native upload
+acknowledgement and matching changed current self photo ID/full-info (not
+pixel proof; authenticated upload NOT_RUN; no fallback/animated edits), and explicit ordinary-peer static profile-photo history (bounded pages and one
 verified local image at a time; authenticated history/download NOT_RUN), and
 read-only TDLib local storage estimate /
 category and top-10 chat statistics (populated-profile native acceptance

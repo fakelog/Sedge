@@ -605,3 +605,11 @@ fn own_username_checks_only_on_click_before_before_after_review(cx: &mut TestApp
     );
     assert!(rx.try_recv().is_err());
 }
+
+#[cfg(unix)]
+#[path = "self_photo_ui_tests.rs"]
+mod self_photo_ui_tests;
+
+#[cfg(unix)]
+#[path = "self_photo_visual.rs"]
+mod self_photo_visual;

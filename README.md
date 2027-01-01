@@ -138,7 +138,12 @@ restart reconciliation have not been qualified.
   an explicitly owned attachment transfer remains active. Simple primary username
   creation/replacement has its own availability check, review and matching native
   readback; removal, aliases and collectibles remain unsupported (authenticated
-  acceptance NOT_RUN). Phone and photo editing remain unsupported.
+  acceptance NOT_RUN). Own main-photo editing accepts one square JPEG (160–1280
+  pixels), previews a metadata-free prepared copy and uploads only after a
+  separate confirmation. A correlated native Ok and changed static self photo
+  in the current native account/full-info readings are required. The processed
+  image is not independently downloaded; authenticated upload NOT_RUN. Phone,
+  public/fallback and animated photo editing remain unsupported.
   Another device's session can be revoked explicitly, with a subsequent authoritative session-list check. Privacy
   settings show phone number, last seen/online and profile photo visibility;
   simple policies have reviewed changes, while ordered custom rules are read-only.

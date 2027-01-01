@@ -2294,6 +2294,7 @@ impl State {
         self.finish_context_block_session();
         self.reset_typing();
         self.close_settings();
+        self.release_closed_profile_photo();
         self.finish_forwarding_session();
         self.finish_reaction_session();
         self.finish_scoped_send_session();

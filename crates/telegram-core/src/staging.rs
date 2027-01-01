@@ -173,13 +173,36 @@ impl Stage {
     /// filename, no caller-selected path, no file until explicit Send.
     #[cfg(unix)]
     pub(super) fn prepare_bytes(root: &Path, bytes: &[u8]) -> Result<Self, &'static str> {
+        Self::prepare_fixed_bytes(root, bytes, "voice.ogg", crate::voice::MAX_BYTES)
+    }
+    #[cfg(unix)]
+    pub(super) fn prepare_profile_photo(
+        root: &Path,
+        photo: &crate::media::SelectedProfilePhoto,
+    ) -> Result<Self, &'static str> {
+        Self::prepare_fixed_bytes(root, photo.bytes(), "profile.jpg", 10_000_000)
+    }
+    #[cfg(not(unix))]
+    pub(super) fn prepare_profile_photo(
+        _: &Path,
+        _: &crate::media::SelectedProfilePhoto,
+    ) -> Result<Self, &'static str> {
+        Err("Private profile photo staging is unavailable.")
+    }
+    #[cfg(unix)]
+    fn prepare_fixed_bytes(
+        root: &Path,
+        bytes: &[u8],
+        name: &'static str,
+        max: usize,
+    ) -> Result<Self, &'static str> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        if !private_owned_dir(root) || bytes.is_empty() || bytes.len() > crate::voice::MAX_BYTES {
-            return Err("Private voice upload staging is unavailable.");
+        if !private_owned_dir(root) || bytes.is_empty() || bytes.len() > max {
+            return Err("Private upload staging is unavailable.");
         }
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Cannot create voice staging.")?
+            .map_err(|_| "Cannot create upload staging.")?
             .as_nanos();
         let dir = root.join(format!(
             ".upload-{}-{nonce}-{}",
@@ -189,9 +212,9 @@ impl Stage {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
-            .map_err(|_| "Cannot create private voice staging.")?;
+            .map_err(|_| "Cannot create private upload staging.")?;
         let stage = Stage {
-            path: dir.join("voice.ogg"),
+            path: dir.join(name),
             dir,
         };
         let mut output = OpenOptions::new()
@@ -199,11 +222,11 @@ impl Stage {
             .create_new(true)
             .mode(0o600)
             .open(&stage.path)
-            .map_err(|_| "Cannot create private voice copy.")?;
+            .map_err(|_| "Cannot create private upload copy.")?;
         output
             .write_all(bytes)
             .and_then(|_| output.sync_all())
-            .map_err(|_| "Cannot finish private voice copy.")?;
+            .map_err(|_| "Cannot finish private upload copy.")?;
         Ok(stage)
     }
     #[cfg(not(unix))]

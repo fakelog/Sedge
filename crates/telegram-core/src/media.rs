@@ -1165,10 +1165,11 @@ pub struct PhotoPreview {
     pub height: u32,
     pub rgba: Vec<u8>,
 }
-fn inspect_jpeg(
+fn decode_checked_jpeg(
     bytes: &[u8],
-    preview: bool,
-) -> Result<((u32, u32), Option<PhotoPreview>), &'static str> {
+    orient: bool,
+    profile_photo: bool,
+) -> Result<((u32, u32), image::DynamicImage), &'static str> {
     use image::{DynamicImage, ImageDecoder, ImageFormat, Limits};
     use std::io::Cursor;
     if bytes.is_empty() || bytes.len() as u64 > MAX_PHOTO_BYTES {
@@ -1187,6 +1188,9 @@ fn inspect_jpeg(
     let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))
         .map_err(|_| "The selected JPEG is invalid.")?;
     let (width, height) = decoder.dimensions();
+    if profile_photo && (width != height || !(160..=1280).contains(&width)) {
+        return Err("Choose a square JPEG between 160 and 1280 pixels.");
+    }
     let kind = SendAttachmentKind::Photo { width, height };
     if !metadata_valid(&kind, bytes.len() as u64) {
         return Err(
@@ -1205,7 +1209,7 @@ fn inspect_jpeg(
     decoder
         .set_limits(limits)
         .map_err(|_| "The JPEG exceeds supported decode limits.")?;
-    let orientation = if preview {
+    let orientation = if orient {
         Some(
             decoder
                 .orientation()
@@ -1219,24 +1223,69 @@ fn inspect_jpeg(
     if (decoded.width(), decoded.height()) != (width, height) {
         return Err("Unexpected JPEG decoded dimensions.");
     }
-    let thumbnail = if let Some(orientation) = orientation {
+    if let Some(orientation) = orientation {
         decoded.apply_orientation(orientation);
-        let frame = if decoded.width() > 640 || decoded.height() > 640 {
-            decoded.thumbnail(640, 640).into_rgba8()
-        } else {
-            decoded.into_rgba8()
-        };
-        let (width, height) = frame.dimensions();
-        Some(PhotoPreview {
-            width,
-            height,
-            rgba: frame.into_raw(),
-        })
-    } else {
-        None
-    };
-    Ok(((width, height), thumbnail))
+    }
+    Ok(((width, height), decoded))
 }
+fn decoded_preview(decoded: image::DynamicImage) -> PhotoPreview {
+    let frame = if decoded.width() > 640 || decoded.height() > 640 {
+        decoded.thumbnail(640, 640).into_rgba8()
+    } else {
+        decoded.into_rgba8()
+    };
+    let (width, height) = frame.dimensions();
+    PhotoPreview {
+        width,
+        height,
+        rgba: frame.into_raw(),
+    }
+}
+fn inspect_jpeg(
+    bytes: &[u8],
+    preview: bool,
+) -> Result<((u32, u32), Option<PhotoPreview>), &'static str> {
+    let (dimensions, decoded) = decode_checked_jpeg(bytes, preview, false)?;
+    Ok((dimensions, preview.then(|| decoded_preview(decoded))))
+}
+/// A bounded, metadata-free static profile JPEG. The reviewed bytes are
+/// immutable and no original local path is retained or sent to Telegram.
+#[derive(Clone)]
+pub struct SelectedProfilePhoto {
+    bytes: std::sync::Arc<[u8]>,
+    dimension: u32,
+}
+impl SelectedProfilePhoto {
+    pub fn select_jpeg(path: &Path) -> Result<(Self, PhotoPreview), &'static str> {
+        let initial = inspect_selected(path)?;
+        let raw = read_selected_jpeg(path, &initial)?;
+        let ((dimension, _), decoded) = decode_checked_jpeg(&raw, true, true)?;
+        let mut encoded = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 90)
+            .encode_image(&decoded.into_rgb8())
+            .map_err(|_| "The selected image could not be prepared.")?;
+        let (_, reviewed) = decode_checked_jpeg(&encoded, true, true)?;
+        Ok((
+            Self {
+                bytes: encoded.into(),
+                dimension,
+            },
+            decoded_preview(reviewed),
+        ))
+    }
+    pub fn dimension(&self) -> u32 {
+        self.dimension
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(crate) fn matches_stage(&self, path: &Path) -> bool {
+        inspect_selected(path)
+            .and_then(|initial| read_selected_jpeg(path, &initial))
+            .is_ok_and(|bytes| bytes.as_slice() == self.bytes())
+    }
+}
+
 #[cfg(unix)]
 fn read_selected_jpeg(path: &Path, initial: &Metadata) -> Result<Vec<u8>, &'static str> {
     use std::io::Read;

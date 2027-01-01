@@ -1,11 +1,14 @@
 //! The native settings actor owns all edit proofs and dispatch boundaries.
+#[path = "self_photo_native.rs"]
+mod photo_native;
 use super::{Operation as SettingsOperation, State, profile};
 use crate::state::{Request, kind, number};
 use crate::{
     Event as CoreEvent,
-    self_profile::{Command, Event, Field, Outcome, Snapshot, Value},
+    self_profile::{Command, Event, Field, Outcome, PhotoIdentity, PhotoSnapshot, Snapshot, Value},
     settings::{OwnProfile, SettingsEvent},
 };
+use crate::{media::SelectedProfilePhoto, staging::Stage as UploadStage};
 use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 
@@ -29,6 +32,7 @@ enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Part {
     Current,
+    PhotoFull,
     Availability,
     Limit,
     Write,
@@ -75,12 +79,21 @@ struct Flow {
     observed: Option<Value>,
     observed_limit: Option<u32>,
     changed_after_wire: bool,
+    photo: Option<SelectedProfilePhoto>,
+    staged_photo: Option<UploadStage>,
+    photo_terminal: bool,
+    photo_user_seen: Option<Option<PhotoIdentity>>,
+    photo_full_seen: Option<PhotoSnapshot>,
+    photo_wait: Option<PhotoIdentity>,
+    photo_rechecked: bool,
 }
 #[derive(Default)]
 struct Read {
     value: Option<Value>,
     limit: Option<u32>,
     summary: Option<OwnProfile>,
+    photo_user: Option<Option<PhotoIdentity>>,
+    photo_full: Option<PhotoSnapshot>,
 }
 fn name(v: &Json, owner: i64) -> Option<Value> {
     if kind(v) != "user" || number(&v["id"]) != owner || kind(&v["type"]) != "userTypeRegular" {
@@ -152,14 +165,15 @@ fn limit(v: &Json) -> Option<u32> {
         .ok()
         .filter(|n| (1..=4096).contains(n))
 }
-fn write_json(desired: &Value) -> Json {
-    match desired {
+fn write_json(desired: &Value) -> Option<Json> {
+    Some(match desired {
         Value::Name { first, last } => {
             json!({"@type":"setName","first_name":first,"last_name":last})
         }
         Value::Username(candidate) => json!({"@type":"setUsername","username":candidate}),
         Value::Bio(text) => json!({"@type":"setBio","bio":text}),
-    }
+        Value::Photo(_) => return None,
+    })
 }
 impl State {
     fn profile_owner(&self) -> Option<i64> {
@@ -214,7 +228,7 @@ impl State {
         let field = flow.field;
         let owner = flow.owner;
         let current = match field {
-            Field::Name | Field::Username => json!({"@type":"getMe"}),
+            Field::Name | Field::Username | Field::Photo => json!({"@type":"getMe"}),
             Field::Bio => json!({"@type":"getUserFullInfo","user_id":owner}),
         };
         self.profile_req(
@@ -226,6 +240,17 @@ impl State {
             },
             current,
         );
+        if field == Field::Photo {
+            self.profile_req(
+                Operation {
+                    generation,
+                    serial,
+                    stage,
+                    part: Part::PhotoFull,
+                },
+                json!({"@type":"getUserFullInfo","user_id":owner}),
+            );
+        }
         if field == Field::Bio && stage != Stage::Verify {
             self.profile_req(
                 Operation {
@@ -238,15 +263,31 @@ impl State {
             );
         }
     }
-    fn finish_profile(&mut self, generation: u64, serial: u64, result: Outcome) {
+    fn finish_profile(&mut self, generation: u64, serial: u64, mut result: Outcome) {
         let flow = self.settings.workspace.as_mut().and_then(|w| {
             (w.self_profile.flow.as_ref()?.serial == serial
                 && self.settings.generation == generation)
                 .then(|| w.self_profile.flow.take().unwrap())
         });
-        let Some(flow) = flow else {
+        let Some(mut flow) = flow else {
             return;
         };
+        if flow.field == Field::Photo
+            && matches!(flow.stage, Stage::Wire | Stage::Verify)
+            && !flow.photo_terminal
+        {
+            // A timeout or closed workspace isn't a native upload terminal.
+            // Retain the file and prevent another photo mutation until Closed.
+            if let Some(stage) = flow.staged_photo.take() {
+                self.settings.unsettled_photo = Some(stage);
+                result = Outcome::Unverified("The photo request has not settled. Close and reopen your Telegram session before changing the photo again. Nothing will be retried automatically.".into());
+            }
+        } else if flow.field == Field::Photo
+            && flow.stage == Stage::Verify
+            && matches!(&result, Outcome::Unverified(_))
+        {
+            result = Outcome::Unverified("Telegram confirmed the upload, but the current main profile photo could not be verified. Refresh before reviewing another change.".into());
+        }
         if matches!(&result, Outcome::Unverified(_)) {
             self.own_profile_mut().requires_refresh = true;
         }
@@ -321,6 +362,10 @@ impl State {
                     );
                     return;
                 }
+                if field == Field::Photo && self.settings.unsettled_photo.is_some() {
+                    self.profile_event(generation, Event::Ready { serial, field, result: Err("A previous photo request did not settle. Close and reopen your Telegram session before changing the photo again.".into()) });
+                    return;
+                }
                 let ready = self.settings_active(generation)
                     && !self.profile_identity_blocked()
                     && owner.is_some()
@@ -357,6 +402,13 @@ impl State {
                     observed: None,
                     observed_limit: None,
                     changed_after_wire: false,
+                    photo: None,
+                    staged_photo: None,
+                    photo_terminal: false,
+                    photo_user_seen: None,
+                    photo_full_seen: None,
+                    photo_wait: None,
+                    photo_rechecked: false,
                 });
                 self.profile_read(generation, serial, Stage::Read);
             }
@@ -438,6 +490,31 @@ impl State {
                 flow.deadline = Instant::now() + WAIT;
                 self.profile_read(generation, serial, Stage::Check);
             }
+            Command::ConfirmPhoto {
+                serial,
+                base,
+                photo,
+            } => {
+                let Some(flow) = self.own_profile_active(generation, serial) else {
+                    return;
+                };
+                if flow.field != Field::Photo || flow.stage != Stage::Review {
+                    return;
+                }
+                if flow.base.as_ref() != Some(&base)
+                    || !matches!(&base.value, Value::Photo(_))
+                    || Instant::now() >= flow.deadline
+                {
+                    self.finish_profile(generation, serial, Outcome::Rejected(CHANGED.into()));
+                    return;
+                }
+                let flow = self.own_profile_mut().flow.as_mut().unwrap();
+                flow.photo = Some(photo);
+                flow.read = Read::default();
+                flow.stage = Stage::Check;
+                flow.deadline = Instant::now() + WAIT;
+                self.profile_read(generation, serial, Stage::Check);
+            }
             Command::Cancel { serial } => {
                 if self
                     .own_profile_active(generation, serial)
@@ -494,6 +571,12 @@ impl State {
             if op.stage != Stage::Wire {
                 return;
             }
+            if flow.field == Field::Photo && matches!(kind(v), "ok" | "error") {
+                let p = self.own_profile_mut().flow.as_mut().unwrap();
+                p.photo_terminal = true;
+                p.staged_photo = None;
+                p.photo = None;
+            }
             if kind(v) != "ok" {
                 let outcome = if kind(v) == "error" && matches!(number(&v["code"]), 400 | 403) {
                     Outcome::Rejected("Telegram rejected this profile change.".into())
@@ -510,14 +593,19 @@ impl State {
             self.profile_read(g, s, Stage::Verify);
             return;
         }
+        if flow.field == Field::Photo {
+            self.profile_photo_read_reply(op, v);
+            return;
+        }
         let value = match op.part {
             Part::Current => match flow.field {
                 Field::Name => name(v, flow.owner),
                 Field::Username => username(v, flow.owner),
                 Field::Bio => bio(v),
+                Field::Photo => unreachable!("handled above"),
             },
             Part::Limit => None,
-            Part::Availability | Part::Write => unreachable!(),
+            Part::Availability | Part::Write | Part::PhotoFull => unreachable!(),
         };
         let max = (op.part == Part::Limit).then(|| limit(v)).flatten();
         if (op.part == Part::Current && value.is_none())
@@ -551,13 +639,139 @@ impl State {
         }
         self.profile_read_done(g, s, op.stage);
     }
+    fn profile_photo_read_reply(&mut self, op: Operation, v: &Json) {
+        let (g, s) = (op.generation, op.serial);
+        let Some(flow) = self.own_profile_active(g, s) else {
+            return;
+        };
+        let parsed = match op.part {
+            Part::Current => photo_native::user(v, flow.owner).map(|value| (Some(value), None)),
+            Part::PhotoFull => photo_native::full(v).map(|value| (None, Some(value))),
+            _ => None,
+        };
+        let Some((user, full)) = parsed else {
+            self.finish_profile(g, s, if op.stage == Stage::Verify { Outcome::Unverified(UNKNOWN.into()) } else { Outcome::Rejected("The current main profile photo could not be verified. No change was requested.".into()) });
+            return;
+        };
+        let flow = self.own_profile_mut().flow.as_mut().unwrap();
+        if let Some(user) = user {
+            flow.read.photo_user = Some(user);
+            flow.read.summary = profile(v);
+        }
+        if let Some(full) = full {
+            flow.read.photo_full = Some(full);
+        }
+        let (Some(user), Some(full)) = (flow.read.photo_user, flow.read.photo_full.as_ref()) else {
+            return;
+        };
+        // Signed UserManager may publish the new User.profile_photo before
+        // UserFull is refreshed, especially when setting a first-ever photo.
+        // Wait only on this exact candidate/old full-cache pair. No duplicate
+        // mutation, polling or deadline extension; one correlated re-read on
+        // the matching ordinary native full-info update is permitted.
+        if op.stage == Stage::Verify && !flow.photo_rechecked && !flow.changed_after_wire {
+            if let (Some(candidate), Some(Value::Photo(base))) =
+                (user, flow.base.as_ref().map(|b| &b.value))
+            {
+                if full == base
+                    && !candidate.animated
+                    && base.main.is_none_or(|old| old.id != candidate.id)
+                    && flow
+                        .photo_user_seen
+                        .is_none_or(|seen| seen == base.main || seen == Some(candidate))
+                    && flow.photo_full_seen.as_ref().is_none_or(|seen| {
+                        seen == base
+                            || (seen.main == Some(candidate) && photo_native::verified(base, seen))
+                    })
+                {
+                    flow.photo_wait = Some(candidate);
+                    flow.photo_user_seen = Some(Some(candidate));
+                    self.continue_photo_readback(g, s);
+                    return;
+                }
+            }
+        }
+        let coherent = photo_native::same_current(user, full);
+        let coherent = coherent
+            && if op.stage == Stage::Verify {
+                let Some(Value::Photo(base)) = flow.base.as_ref().map(|b| &b.value) else {
+                    return;
+                };
+                // Old observations during the native write may lag behind. A
+                // changed observation must agree with the final exact readback.
+                flow.photo_user_seen
+                    .is_none_or(|seen| seen == base.main || seen == user)
+                    && flow
+                        .photo_full_seen
+                        .as_ref()
+                        .is_none_or(|seen| seen == base || seen == full)
+            } else {
+                flow.photo_user_seen.is_none_or(|seen| seen == user)
+                    && flow
+                        .photo_full_seen
+                        .as_ref()
+                        .is_none_or(|seen| seen == full)
+            };
+        if !coherent {
+            self.finish_profile(
+                g,
+                s,
+                if op.stage == Stage::Verify {
+                    Outcome::Unverified(UNKNOWN.into())
+                } else {
+                    Outcome::Rejected(CHANGED.into())
+                },
+            );
+            return;
+        }
+        flow.read.value = Some(Value::Photo(full.clone()));
+        self.profile_read_done(g, s, op.stage);
+    }
+    fn continue_photo_readback(&mut self, g: u64, s: u64) {
+        let Some(flow) = self
+            .own_profile_active(g, s)
+            .filter(|p| p.stage == Stage::Verify && !p.photo_rechecked)
+        else {
+            return;
+        };
+        let Some(candidate) = flow.photo_wait else {
+            return;
+        };
+        if flow.changed_after_wire || Instant::now() >= flow.deadline {
+            self.finish_profile(g, s, Outcome::Unverified(UNKNOWN.into()));
+            return;
+        }
+        let Some(Value::Photo(base)) = flow.base.as_ref().map(|b| &b.value) else {
+            return;
+        };
+        if flow
+            .photo_full_seen
+            .as_ref()
+            .is_some_and(|seen| seen.main == Some(candidate) && photo_native::verified(base, seen))
+        {
+            let flow = self.own_profile_mut().flow.as_mut().unwrap();
+            flow.photo_rechecked = true;
+            flow.read = Read::default();
+            self.profile_read(g, s, Stage::Verify);
+        }
+    }
     fn profile_read_done(&mut self, g: u64, s: u64, stage: Stage) {
         let Some(flow) = self.own_profile_active(g, s).filter(|p| p.stage == stage) else {
             return;
         };
         let value = flow.read.value.clone().unwrap();
         if stage == Stage::Verify {
-            let matches = flow.desired.as_ref() == Some(&value) && !flow.changed_after_wire;
+            let matches = !flow.changed_after_wire
+                && match (&value, flow.base.as_ref().map(|b| &b.value)) {
+                    (Value::Photo(actual), Some(Value::Photo(base))) => {
+                        flow.photo_terminal
+                            && photo_native::verified(base, actual)
+                            && flow
+                                .photo_wait
+                                .is_none_or(|candidate| actual.main == Some(candidate))
+                    }
+                    _ => flow.desired.as_ref() == Some(&value),
+                };
             let summary = flow.read.summary.clone();
             if let Some(current) = summary {
                 self.events
@@ -610,7 +824,34 @@ impl State {
                 self.finish_profile(g, s, Outcome::Rejected(CHANGED.into()));
                 return;
             }
-            let desired = flow.desired.clone().unwrap();
+            let request = if flow.field == Field::Photo {
+                let Some(photo) = flow.photo.as_ref() else {
+                    return;
+                };
+                let stage = match UploadStage::prepare_profile_photo(&self.options.data_dir, photo)
+                {
+                    Ok(stage) => stage,
+                    Err(reason) => {
+                        self.finish_profile(g, s, Outcome::Rejected(reason.into()));
+                        return;
+                    }
+                };
+                let Some(request) = photo_native::write(stage.path()) else {
+                    self.finish_profile(
+                        g,
+                        s,
+                        Outcome::Rejected("Cannot prepare the selected photo.".into()),
+                    );
+                    return;
+                };
+                self.own_profile_mut().flow.as_mut().unwrap().staged_photo = Some(stage);
+                request
+            } else {
+                let Some(request) = flow.desired.as_ref().and_then(write_json) else {
+                    return;
+                };
+                request
+            };
             let flow = self.own_profile_mut().flow.as_mut().unwrap();
             flow.stage = Stage::Queued;
             flow.deadline = Instant::now() + WAIT;
@@ -623,35 +864,58 @@ impl State {
                     stage: Stage::Wire,
                     part: Part::Write,
                 },
-                write_json(&desired),
+                request,
             );
         }
     }
     pub(crate) fn allow_native_profile_dispatch(&mut self, v: &Json, now: Instant) -> bool {
-        if kind(v) == "checkChatUsername" {
-            let Some(tag) = v["@extra"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
-                return false;
-            };
-            let Some(Request::Settings(SettingsOperation::SelfProfile(op))) =
-                self.pending.get(&tag)
-            else {
-                return false;
-            };
-            let op = *op;
-            if op.part != Part::Availability || op.stage != Stage::Availability {
-                return false;
-            }
+        let tag = v["@extra"].as_str().and_then(|s| s.parse::<u64>().ok());
+        let owned = tag.and_then(|tag| match self.pending.get(&tag) {
+            Some(Request::Settings(SettingsOperation::SelfProfile(op))) => Some(*op),
+            _ => None,
+        });
+        let Some(op) = owned else {
+            return !matches!(
+                kind(v),
+                "checkChatUsername"
+                    | "setName"
+                    | "setBio"
+                    | "setUsername"
+                    | "setProfilePhoto"
+                    | "deleteProfilePhoto"
+                    | "setUserProfilePhoto"
+            );
+        };
+        let tag = tag.expect("owned operation has a tag");
+        if matches!(op.part, Part::Current | Part::PhotoFull | Part::Limit) {
             let allowed = self
                 .own_profile_active(op.generation, op.serial)
                 .is_some_and(|p| {
-                    p.stage == Stage::AvailabilityQueued
-                        && now < p.deadline
-                        && matches!(p.desired.as_ref(), Some(Value::Username(candidate)) if {
-                            let mut exact = availability_json(p.owner, candidate);
-                            exact["@extra"] = v["@extra"].clone();
-                            exact == *v
-                        })
+                    if p.stage != op.stage || now >= p.deadline {
+                        return false;
+                    }
+                    let mut exact = match (op.part, p.field) {
+                        (Part::Current, Field::Bio) | (Part::PhotoFull, Field::Photo) => {
+                            json!({"@type":"getUserFullInfo","user_id":p.owner})
+                        }
+                        (Part::Current, Field::Name | Field::Username | Field::Photo) => {
+                            json!({"@type":"getMe"})
+                        }
+                        (Part::Limit, Field::Bio) => {
+                            json!({"@type":"getOption","name":"bio_length_max"})
+                        }
+                        _ => return false,
+                    };
+                    exact["@extra"] = v["@extra"].clone();
+                    exact == *v
                 });
+            return allowed;
+        }
+        if op.part == Part::Availability {
+            let allowed = op.stage == Stage::Availability && self.own_profile_active(op.generation, op.serial).is_some_and(|p| {
+                p.stage == Stage::AvailabilityQueued && now < p.deadline
+                    && matches!(p.desired.as_ref(), Some(Value::Username(candidate)) if { let mut exact=availability_json(p.owner,candidate); exact["@extra"]=v["@extra"].clone(); exact==*v })
+            });
             if allowed {
                 let p = self.own_profile_mut().flow.as_mut().unwrap();
                 p.stage = Stage::Availability;
@@ -659,34 +923,36 @@ impl State {
             }
             return allowed;
         }
-        if !matches!(kind(v), "setName" | "setBio" | "setUsername") {
-            return true;
-        }
-        let Some(tag) = v["@extra"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
-            return false;
-        };
-        let Some(Request::Settings(SettingsOperation::SelfProfile(op))) = self.pending.get(&tag)
-        else {
-            return false;
-        };
-        let op = *op;
         let allowed = op.stage == Stage::Wire
             && op.part == Part::Write
             && self
                 .own_profile_active(op.generation, op.serial)
                 .is_some_and(|p| {
-                    p.stage == Stage::Queued
-                        && now < p.deadline
-                        && p.desired.as_ref().is_some_and(|d| {
-                            let mut exact = write_json(d);
+                    p.stage == Stage::Queued && now < p.deadline && {
+                        let expected = if p.field == Field::Photo {
+                            p.staged_photo
+                                .as_ref()
+                                .zip(p.photo.as_ref())
+                                .filter(|(stage, photo)| photo.matches_stage(stage.path()))
+                                .and_then(|(stage, _)| photo_native::write(stage.path()))
+                        } else {
+                            p.desired.as_ref().and_then(write_json)
+                        };
+                        expected.is_some_and(|mut exact| {
                             exact["@extra"] = v["@extra"].clone();
                             exact == *v
                         })
+                    }
                 });
         if allowed {
             let p = self.own_profile_mut().flow.as_mut().unwrap();
             p.stage = Stage::Wire;
-            p.deadline = now + WAIT;
+            p.deadline = now
+                + if p.field == Field::Photo {
+                    Duration::from_secs(180)
+                } else {
+                    WAIT
+                };
         } else if self.settings.generation == op.generation
             && self
                 .settings
@@ -718,6 +984,10 @@ impl State {
         };
         let (s, owner, field, stage) = (flow.serial, flow.owner, flow.field, flow.stage);
         if self.own_profile_active(g, s).is_none() {
+            return;
+        }
+        if field == Field::Photo {
+            self.observe_own_photo(g, s, owner, v);
             return;
         }
         let value = match kind(v) {
@@ -776,6 +1046,89 @@ impl State {
                 self.own_profile_mut().flow.as_mut().unwrap().observed = value;
             }
         }
+    }
+    fn observe_own_photo(&mut self, g: u64, s: u64, owner: i64, v: &Json) {
+        let parsed = match kind(v) {
+            "updateUser" if v["user"]["id"].as_i64() == Some(owner) => {
+                photo_native::user(&v["user"], owner).map(|user| (Some(user), None))
+            }
+            "updateUserFullInfo" if v["user_id"].as_i64() == Some(owner) => {
+                photo_native::full(&v["user_full_info"]).map(|full| (None, Some(full)))
+            }
+            _ => return,
+        };
+        let Some(p) = self.own_profile_active(g, s) else {
+            return;
+        };
+        let wire = matches!(p.stage, Stage::Wire | Stage::Verify);
+        let base = match p.base.as_ref().map(|b| &b.value) {
+            Some(Value::Photo(base)) => Some(base),
+            _ => None,
+        };
+        let mut conflict = parsed.is_none();
+        if let Some((user, full)) = &parsed {
+            if let Some(user) = user {
+                if wire {
+                    if let Some(base) = base {
+                        // Old then one new static candidate is the normal update
+                        // sequence; another candidate or reversion is ambiguous.
+                        conflict |= if *user == base.main {
+                            p.photo_user_seen.is_some_and(|seen| seen != base.main)
+                        } else {
+                            user.is_none_or(|q| {
+                                q.animated || base.main.is_some_and(|old| old.id == q.id)
+                            }) || p
+                                .photo_user_seen
+                                .is_some_and(|seen| seen != base.main && seen != *user)
+                        };
+                    } else {
+                        conflict = true;
+                    }
+                } else {
+                    let expected = base
+                        .map(|b| b.main)
+                        .or(p.read.photo_user)
+                        .or(p.photo_user_seen);
+                    conflict |= expected.is_some_and(|old| old != *user);
+                }
+            }
+            if let Some(full) = full {
+                if wire {
+                    if let Some(base) = base {
+                        conflict |= if full == base {
+                            p.photo_full_seen.as_ref().is_some_and(|seen| seen != base)
+                        } else {
+                            !photo_native::verified(base, full)
+                                || p.photo_full_seen
+                                    .as_ref()
+                                    .is_some_and(|seen| seen != base && seen != full)
+                        };
+                    } else {
+                        conflict = true;
+                    }
+                } else {
+                    let expected = base
+                        .or(p.read.photo_full.as_ref())
+                        .or(p.photo_full_seen.as_ref());
+                    conflict |= expected.is_some_and(|old| old != full);
+                }
+            }
+        }
+        if conflict && !wire {
+            self.finish_profile(g, s, Outcome::Rejected(CHANGED.into()));
+            return;
+        }
+        let p = self.own_profile_mut().flow.as_mut().unwrap();
+        p.changed_after_wire |= conflict;
+        if let Some((user, full)) = parsed {
+            if let Some(user) = user {
+                p.photo_user_seen = Some(user);
+            }
+            if let Some(full) = full {
+                p.photo_full_seen = Some(full);
+            }
+        }
+        self.continue_photo_readback(g, s);
     }
     pub(super) fn tick_profile(&mut self, g: u64, now: Instant) {
         let Some(p) = self

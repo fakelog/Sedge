@@ -1,9 +1,10 @@
-//! Editing the current account's name, plain-text bio or simple primary username.
+//! Reviewed changes to the current account’s personal profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
     Bio,
     Username,
+    Photo,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -14,6 +15,20 @@ pub enum Value {
     Bio(String),
     /// An empty string represents a verified account without usernames, never a removal request.
     Username(String),
+    Photo(PhotoSnapshot),
+}
+/// Exact TDLib photo ID (int64), not a file ID, and animation state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhotoIdentity {
+    pub id: i64,
+    pub animated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhotoSnapshot {
+    pub main: Option<PhotoIdentity>,
+    /// Only a native known fallback ID; null is not proof there is no fallback.
+    pub public: Option<i64>,
+    pub sticker: bool,
 }
 impl Value {
     pub fn field(&self) -> Field {
@@ -21,12 +36,15 @@ impl Value {
             Self::Name { .. } => Field::Name,
             Self::Bio(_) => Field::Bio,
             Self::Username(_) => Field::Username,
+            Self::Photo(_) => Field::Photo,
         }
     }
     pub fn valid(&self, bio_limit: Option<u32>) -> bool {
         match self {
             Self::Name { first, last } => plain(first, 64, false) && plain(last, 64, true),
             Self::Username(s) => ordinary_username(s),
+            // Photo mutations use a private immutable JPEG proof, never a user-supplied ID.
+            Self::Photo(_) => false,
             Self::Bio(text) => {
                 bio_limit.is_some_and(|n| (1..=4096).contains(&n) && plain(text, n as usize, true))
             }
@@ -87,6 +105,11 @@ pub enum Command {
         serial: u64,
         base: Snapshot,
         desired: Value,
+    },
+    ConfirmPhoto {
+        serial: u64,
+        base: Snapshot,
+        photo: crate::media::SelectedProfilePhoto,
     },
     Cancel {
         serial: u64,
