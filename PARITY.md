@@ -31,8 +31,10 @@ from one local square JPEG, with metadata-free preview, correlated native upload
 acknowledgement and matching changed current self photo ID/full-info (not
 pixel proof; authenticated upload NOT_RUN; no fallback/animated edits), reviewed own birthday
 setting/replacement (optional year, calendar validation, exact simple native
-birthday visibility and current readback; no privacy edits, custom visibility
-changes, removal or authenticated acceptance), and explicit ordinary-peer static profile-photo history (bounded pages and one
+birthday visibility and current readback) and separately reviewed removal of an
+existing own birthday (native null and matching own absence, custom/unavailable
+audience permitted for removal only; no privacy edits or authenticated acceptance),
+and explicit ordinary-peer static profile-photo history (bounded pages and one
 verified local image at a time; authenticated history/download NOT_RUN), and
 read-only TDLib local storage estimate /
 category and top-10 chat statistics (populated-profile native acceptance

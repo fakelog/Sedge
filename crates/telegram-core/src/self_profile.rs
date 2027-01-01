@@ -91,7 +91,8 @@ impl Birthdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BirthdaySnapshot {
     pub date: Option<Birthdate>,
-    pub visibility: crate::privacy::Policy,
+    /// None means the audience could not be represented as an exact simple rule.
+    pub visibility: Option<crate::privacy::Policy>,
 }
 impl Value {
     pub fn field(&self) -> Field {
@@ -109,7 +110,9 @@ impl Value {
             Self::Username(s) => ordinary_username(s),
             // Photo mutations use a private immutable JPEG proof, never a user-supplied ID.
             Self::Photo(_) => false,
-            Self::Birthday(p) => p.date.is_some_and(Birthdate::valid_candidate),
+            Self::Birthday(p) => {
+                p.visibility.is_some() && p.date.is_some_and(Birthdate::valid_candidate)
+            }
             Self::Bio(text) => {
                 bio_limit.is_some_and(|n| (1..=4096).contains(&n) && plain(text, n as usize, true))
             }
@@ -125,6 +128,9 @@ fn ordinary_username(s: &str) -> bool {
         && !s.contains("__")
 }
 impl Snapshot {
+    pub fn can_remove_birthday(&self) -> bool {
+        matches!(&self.value, Value::Birthday(b) if b.date.is_some_and(Birthdate::valid_calendar))
+    }
     pub fn accepts(&self, candidate: &Value) -> bool {
         if candidate.field() != self.value.field() || !candidate.valid(self.bio_limit) {
             return false;
@@ -173,6 +179,11 @@ pub enum Command {
         serial: u64,
         base: Snapshot,
         desired: Value,
+    },
+    /// A distinct deliberate removal, never an empty birthday edit.
+    ConfirmBirthdayRemoval {
+        serial: u64,
+        base: Snapshot,
     },
     ConfirmPhoto {
         serial: u64,

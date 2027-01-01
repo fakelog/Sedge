@@ -62,3 +62,9 @@ pub(super) fn visibility_update(v: &Value) -> bool {
 pub(super) fn write(date: Birthdate) -> Option<Value> {
     date.valid_candidate().then(||json!({"@type":"setBirthdate","birthdate":{"@type":"birthdate","day":date.day,"month":date.month,"year":date.year.unwrap_or(0)}}))
 }
+
+/// Signed TDLib maps a null birthdate to an empty Birthdate and omits the
+/// account.updateBirthday BIRTHDAY_MASK. Do not use zeroed calendar fields.
+pub(super) fn remove() -> Value {
+    json!({"@type":"setBirthdate","birthdate":null})
+}

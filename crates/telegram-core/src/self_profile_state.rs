@@ -93,9 +93,11 @@ struct Flow {
     photo_full_seen: Option<PhotoSnapshot>,
     photo_wait: Option<PhotoIdentity>,
     photo_rechecked: bool,
+    birthday_removal: bool,
     birthday_base_visibility: Option<birthday_native::Visibility>,
     birthday_date_seen: Option<Option<Birthdate>>,
-    birthday_visibility_seen: Option<birthday_native::Visibility>,
+    // Outer Some is an observation; inner None means custom/unavailable.
+    birthday_visibility_seen: Option<Option<birthday_native::Visibility>>,
 }
 #[derive(Default)]
 struct Read {
@@ -107,7 +109,7 @@ struct Read {
     birthday_dispatched: u8,
     birthday_user_ok: bool,
     birthday_date: Option<Option<Birthdate>>,
-    birthday_visibility: Option<birthday_native::Visibility>,
+    birthday_visibility: Option<Option<birthday_native::Visibility>>,
 }
 fn birthday_read_bit(part: Part) -> Option<u8> {
     match part {
@@ -255,6 +257,7 @@ impl State {
         };
         let field = flow.field;
         let owner = flow.owner;
+        let birthday_removal = flow.birthday_removal;
         let current = match field {
             Field::Name | Field::Username | Field::Photo | Field::Birthday => {
                 json!({"@type":"getMe"})
@@ -291,15 +294,19 @@ impl State {
                 },
                 json!({"@type":"getUserFullInfo","user_id":owner}),
             );
-            self.profile_req(
-                Operation {
-                    generation,
-                    serial,
-                    stage,
-                    part: Part::BirthdayVisibility,
-                },
-                birthday_native::visibility_get(),
-            );
+            // A removal cannot disclose the date and never writes privacy.
+            // Check only exact own identity/date and matching absence after OK.
+            if !birthday_removal {
+                self.profile_req(
+                    Operation {
+                        generation,
+                        serial,
+                        stage,
+                        part: Part::BirthdayVisibility,
+                    },
+                    birthday_native::visibility_get(),
+                );
+            }
         }
         if field == Field::Bio && stage != Stage::Verify {
             self.profile_req(
@@ -465,6 +472,7 @@ impl State {
                     photo_full_seen: None,
                     photo_wait: None,
                     photo_rechecked: false,
+                    birthday_removal: false,
                     birthday_base_visibility: None,
                     birthday_date_seen: None,
                     birthday_visibility_seen: None,
@@ -544,6 +552,46 @@ impl State {
                 }
                 let flow = self.own_profile_mut().flow.as_mut().unwrap();
                 flow.desired = Some(desired);
+                flow.read = Read::default();
+                flow.stage = Stage::Check;
+                flow.deadline = Instant::now() + WAIT;
+                self.profile_read(generation, serial, Stage::Check);
+            }
+            Command::ConfirmBirthdayRemoval { serial, base } => {
+                let Some(flow) = self.own_profile_active(generation, serial) else {
+                    if self.settings.generation == generation
+                        && self
+                            .settings
+                            .workspace
+                            .as_ref()
+                            .and_then(|w| w.self_profile.flow.as_ref())
+                            .is_some_and(|p| {
+                                p.serial == serial
+                                    && p.field == Field::Birthday
+                                    && p.stage == Stage::Review
+                            })
+                    {
+                        self.finish_profile(generation,serial,Outcome::Rejected("The account or person review changed. No birthday change was requested.".into()));
+                    }
+                    return;
+                };
+                if flow.field != Field::Birthday || flow.stage != Stage::Review {
+                    return;
+                }
+                if flow.base.as_ref() != Some(&base)
+                    || !base.can_remove_birthday()
+                    || Instant::now() >= flow.deadline
+                {
+                    self.finish_profile(generation, serial, Outcome::Rejected(CHANGED.into()));
+                    return;
+                }
+                let flow = self.own_profile_mut().flow.as_mut().unwrap();
+                flow.birthday_removal = true;
+                // We do not claim a verified current visibility after removal.
+                flow.desired = Some(Value::Birthday(BirthdaySnapshot {
+                    date: None,
+                    visibility: None,
+                }));
                 flow.read = Read::default();
                 flow.stage = Stage::Check;
                 flow.deadline = Instant::now() + WAIT;
@@ -737,20 +785,16 @@ impl State {
                 }
                 None => Some("Telegram did not return a readable birthday."),
             },
-            Part::BirthdayVisibility => match birthday_native::visibility(v) {
-                Some(visibility) => {
-                    self.own_profile_mut()
-                        .flow
-                        .as_mut()
-                        .unwrap()
-                        .read
-                        .birthday_visibility = Some(visibility);
-                    None
-                }
-                None => Some(
-                    "The birthday has custom or unavailable visibility rules. Sedge cannot verify who may see it; review birthday privacy in Telegram first.",
-                ),
-            },
+            Part::BirthdayVisibility if !flow.birthday_removal => {
+                let visibility = birthday_native::visibility(v);
+                self.own_profile_mut()
+                    .flow
+                    .as_mut()
+                    .unwrap()
+                    .read
+                    .birthday_visibility = Some(visibility);
+                None
+            }
             _ => Some("The current own Telegram account could not be verified."),
         };
         if let Some(reason) = failure {
@@ -765,24 +809,36 @@ impl State {
             );
             return;
         }
-        let flow = self.own_profile_active(g, s).unwrap();
-        let (true, Some(date), Some(visibility)) = (
-            flow.read.birthday_user_ok,
-            flow.read.birthday_date,
-            flow.read.birthday_visibility.as_ref(),
-        ) else {
+        self.profile_birthday_read_done(g, s, op.stage);
+    }
+    fn profile_birthday_read_done(&mut self, g: u64, s: u64, stage: Stage) {
+        let Some(flow) = self.own_profile_active(g, s).filter(|p| p.stage == stage) else {
             return;
         };
-        // Retain only exact simple rules, never custom exception identities.
-        let raw_same = flow
-            .birthday_base_visibility
-            .as_ref()
-            .is_none_or(|old| old == visibility)
-            && flow
-                .birthday_visibility_seen
+        let (true, Some(date)) = (flow.read.birthday_user_ok, flow.read.birthday_date) else {
+            return;
+        };
+        let visibility = if flow.birthday_removal {
+            // Preserve the reviewed presentation snapshot at preflight only.
+            // No audience claim in the terminal removal result.
+            None
+        } else {
+            let Some(visibility) = flow.read.birthday_visibility.as_ref() else {
+                return;
+            };
+            visibility.as_ref()
+        };
+        let visibility_matches = flow.birthday_removal
+            || (flow
+                .birthday_base_visibility
                 .as_ref()
-                .is_none_or(|seen| seen == visibility);
-        let dates_same = if op.stage == Stage::Verify {
+                .is_none_or(|old| Some(old) == visibility)
+                && flow
+                    .birthday_visibility_seen
+                    .as_ref()
+                    .is_none_or(|seen| seen.as_ref() == visibility)
+                && (visibility.is_some() || (stage == Stage::Read && date.is_some())));
+        let dates_same = if stage == Stage::Verify {
             let old = match flow.base.as_ref().map(|b| &b.value) {
                 Some(Value::Birthday(b)) => b.date,
                 _ => return,
@@ -792,22 +848,43 @@ impl State {
         } else {
             flow.birthday_date_seen.is_none_or(|seen| seen == date)
         };
-        if !raw_same || !dates_same {
-            self.finish_profile(g,s,if op.stage==Stage::Verify{Outcome::Unverified("Telegram accepted the request but the current birthday or visibility could not be verified. Refresh before reviewing another change.".into())}else{Outcome::Rejected("The birthday or its visibility changed during review. No change was requested. Reopen the editor.".into())});
+        if !visibility_matches || !dates_same {
+            let reason = if stage == Stage::Read && visibility.is_none() {
+                "The birthday has custom or unavailable visibility rules. Sedge cannot verify who may see it; review birthday privacy in Telegram first."
+            } else {
+                "The birthday or its visibility changed during review. No change was requested. Reopen the editor."
+            };
+            self.finish_profile(
+                g,
+                s,
+                if stage == Stage::Verify {
+                    Outcome::Unverified(UNKNOWN.into())
+                } else {
+                    Outcome::Rejected(reason.into())
+                },
+            );
             return;
         }
-        let visibility = visibility.clone();
+        let visibility = visibility.cloned();
+        let policy = if flow.birthday_removal && stage == Stage::Check {
+            match flow.base.as_ref().map(|b| &b.value) {
+                Some(Value::Birthday(b)) => b.visibility,
+                _ => return,
+            }
+        } else {
+            visibility.as_ref().map(|v| v.policy)
+        };
         let flow = self.own_profile_mut().flow.as_mut().unwrap();
-        if op.stage == Stage::Read {
-            flow.birthday_base_visibility = Some(visibility.clone());
-            flow.birthday_visibility_seen = Some(visibility.clone());
+        if stage == Stage::Read {
+            flow.birthday_base_visibility = visibility.clone();
+            flow.birthday_visibility_seen = Some(visibility);
             flow.birthday_date_seen = Some(date);
         }
         flow.read.value = Some(Value::Birthday(BirthdaySnapshot {
             date,
-            visibility: visibility.policy,
+            visibility: policy,
         }));
-        self.profile_read_done(g, s, op.stage);
+        self.profile_read_done(g, s, stage);
     }
     fn profile_photo_read_reply(&mut self, op: Operation, v: &Json) {
         let (g, s) = (op.generation, op.serial);
@@ -1016,6 +1093,8 @@ impl State {
                 };
                 self.own_profile_mut().flow.as_mut().unwrap().staged_photo = Some(stage);
                 request
+            } else if flow.birthday_removal {
+                birthday_native::remove()
             } else {
                 let Some(request) = flow.desired.as_ref().and_then(write_json) else {
                     return;
@@ -1095,7 +1174,7 @@ impl State {
                         ) => {
                             json!({"@type":"getMe"})
                         }
-                        (Part::BirthdayVisibility, Field::Birthday) => {
+                        (Part::BirthdayVisibility, Field::Birthday) if !p.birthday_removal => {
                             birthday_native::visibility_get()
                         }
                         (Part::Limit, Field::Bio) => {
@@ -1144,6 +1223,8 @@ impl State {
                                 .zip(p.photo.as_ref())
                                 .filter(|(stage, photo)| photo.matches_stage(stage.path()))
                                 .and_then(|(stage, _)| photo_native::write(stage.path()))
+                        } else if p.birthday_removal && p.field == Field::Birthday {
+                            Some(birthday_native::remove())
                         } else {
                             p.desired.as_ref().and_then(write_json)
                         };
@@ -1275,21 +1356,30 @@ impl State {
         });
         let mut conflict;
         if birthday_native::visibility_update(v) {
+            // Removal cannot reveal the date. A visibility-only change after
+            // its separate confirmation is unrelated to exact date absence.
+            if flow.birthday_removal {
+                return;
+            }
             let current = (v["setting"] == json!({"@type":"userPrivacySettingShowBirthdate"}))
                 .then(|| birthday_native::visibility(&v["rules"]))
                 .flatten();
+            if base.is_some_and(|b| b.visibility.is_none()) {
+                // A removal-only review never gains write permission merely
+                // from a later visibility update. Reopen to edit the date.
+                return;
+            }
             let expected = flow
-                .birthday_base_visibility
+                .birthday_visibility_seen
                 .as_ref()
-                .or(flow.read.birthday_visibility.as_ref())
-                .or(flow.birthday_visibility_seen.as_ref());
-            conflict =
-                current.is_none() || expected.is_some_and(|old| Some(old) != current.as_ref());
+                .or(flow.read.birthday_visibility.as_ref());
+            conflict = expected.is_some_and(|old| old != &current)
+                || (base.is_some() && current.is_none());
             self.own_profile_mut()
                 .flow
                 .as_mut()
                 .unwrap()
-                .birthday_visibility_seen = current;
+                .birthday_visibility_seen = Some(current);
         } else if kind(v) == "updateUserFullInfo" && v["user_id"].as_i64() == Some(owner) {
             let current = birthday_native::date(&v["user_full_info"]);
             conflict = current.is_none();
@@ -1438,6 +1528,22 @@ impl State {
         };
         if now >= p.deadline {
             let (s, stage) = (p.serial, p.stage);
+            // If only privacy failed to return in the bounded initial read,
+            // allow removal-only after an exact dispatched self/date proof.
+            if p.field == Field::Birthday
+                && stage == Stage::Read
+                && p.read.birthday_user_ok
+                && p.read.birthday_date.is_some_and(|date| date.is_some())
+                && p.read.birthday_visibility.is_none()
+                && p.read.birthday_dispatched == 7
+                && self.own_profile_active(g, s).is_some()
+            {
+                let p = self.own_profile_mut().flow.as_mut().unwrap();
+                p.read.birthday_visibility = Some(None);
+                p.birthday_visibility_seen = Some(None);
+                self.profile_birthday_read_done(g, s, Stage::Read);
+                return;
+            }
             self.finish_profile(
                 g,
                 s,

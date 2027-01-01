@@ -6,7 +6,10 @@ use telegram_core::{
     self_profile::{Birthdate as B, BirthdaySnapshot},
 };
 pub(super) fn birthday(date: Option<B>, visibility: Policy) -> Value {
-    Value::Birthday(BirthdaySnapshot { date, visibility })
+    Value::Birthday(BirthdaySnapshot {
+        date,
+        visibility: Some(visibility),
+    })
 }
 fn expose(v: &mut VisualTestContext, cx: &mut TestAppContext) {
     v.update(|w, cx| {
@@ -37,6 +40,20 @@ fn begin(
     date: Option<B>,
     policy: Policy,
 ) {
+    begin_value(app, v, rx, birthday(date, policy));
+}
+pub(super) fn unknown_birthday(date: Option<B>) -> Value {
+    Value::Birthday(BirthdaySnapshot {
+        date,
+        visibility: None,
+    })
+}
+fn begin_value(
+    app: &Entity<super::super::Desktop>,
+    v: &mut VisualTestContext,
+    rx: &async_channel::Receiver<Command>,
+    value: Value,
+) {
     v.update(|w, cx| {
         w.render_frame(cx);
         w.click("edit-own-birthday", cx);
@@ -53,9 +70,7 @@ fn begin(
         }))
     ));
     v.update(|w, cx| {
-        app.update(cx, |ui, cx| {
-            ui.receive(ready(1, birthday(date, policy), None), w, cx)
-        });
+        app.update(cx, |ui, cx| ui.receive(ready(1, value, None), w, cx));
         w.render_frame(cx);
     });
 }
@@ -293,5 +308,153 @@ fn compact_large_birthday_form_and_visibility_review_keep_controls_reachable(
             );
         }
     });
+    assert!(rx.try_recv().is_err());
+}
+
+#[gpui_kit::test]
+fn birthday_removal_ui_requires_distinct_review_and_exact_current_base(cx: &mut TestAppContext) {
+    let (app, mut v, rx) = start(cx);
+    expose(&mut v, cx);
+    let old = B::new(29, 2, Some(2000));
+    begin(&app, &mut v, &rx, old, Policy::Contacts);
+    fill(&mut v, "birthday-day", "");
+    fill(&mut v, "birthday-year", "");
+    v.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("review-profile-change").disabled(), Some(true));
+        assert!(w.find("review-birthday-removal").visible());
+        w.click("review-birthday-removal", cx);
+        w.render_frame(cx);
+        assert!(w.find("confirm-birthday-removal").visible());
+        assert!(w.try_find("confirm-profile-change").is_none());
+        w.click("keep-birthday", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("confirm-birthday-removal").is_none());
+        assert!(w.find("review-birthday-removal").visible());
+    });
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        w.click("review-birthday-removal", cx);
+        w.render_frame(cx);
+    });
+    assert!(rx.try_recv().is_err(), "review never changes Telegram");
+    v.update(|w, cx| {
+        w.click("confirm-birthday-removal", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("confirm-birthday-removal").is_none());
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::Settings(S::SelfProfile{generation:1,action:C::ConfirmBirthdayRemoval{serial:1,base}})) if base.owner==55&&base.value==birthday(old,Policy::Contacts))
+    );
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(settled(1, Outcome::Verified(unknown_birthday(None))), w, cx)
+        });
+        w.render_frame(cx);
+        assert!(w.find("profile-change-result").visible());
+        assert!(w.try_find("review-birthday-removal").is_none());
+        w.click("close-profile-editor", cx);
+        w.render_frame(cx);
+    });
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn birthday_removal_ui_unknown_visibility_is_removal_only_and_requires_own_absence(
+    cx: &mut TestAppContext,
+) {
+    let (app, mut v, rx) = start(cx);
+    expose(&mut v, cx);
+    let old = B::new(29, 2, None);
+    begin_value(&app, &mut v, &rx, unknown_birthday(old));
+    v.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("birthday-visibility").value(),
+            Some("Unknown or custom rules")
+        );
+        assert!(w.try_find("birthday-day").is_none());
+        assert!(w.try_find("review-profile-change").is_none());
+        w.click("review-birthday-removal", cx);
+        w.render_frame(cx);
+        assert!(w.find("confirm-birthday-removal").visible());
+    });
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        w.click("confirm-birthday-removal", cx);
+        w.render_frame(cx);
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::Settings(S::SelfProfile{generation:1,action:C::ConfirmBirthdayRemoval{serial:1,base}})) if base.value==unknown_birthday(old))
+    );
+    // A malformed success event with a still-existing birthday is uncertain.
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(settled(1, Outcome::Verified(unknown_birthday(old))), w, cx)
+        });
+        w.render_frame(cx);
+        assert!(w.find("profile-change-result").visible());
+        w.click("close-profile-editor", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("edit-own-birthday").disabled(), Some(true));
+    });
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn compact_large_existing_birthday_removal_review_keeps_controls_reachable(
+    cx: &mut TestAppContext,
+) {
+    let (app, mut v, rx) = start(cx);
+    v.update(|w, cx| {
+        w.activate_window();
+        crate::theme::InterfaceScale::Large.apply(cx);
+    });
+    cx.run_until_parked();
+    v.simulate_resize(size(px(460.), px(620.)));
+    v.simulate_accessibility_activation();
+    expose(&mut v, cx);
+    begin(
+        &app,
+        &mut v,
+        &rx,
+        B::new(29, 2, Some(2000)),
+        Policy::Everyone,
+    );
+    v.update(|w, cx| {
+        w.render_frame(cx);
+        for id in [
+            "birthday-day",
+            "birthday-month",
+            "birthday-year",
+            "review-profile-change",
+            "review-birthday-removal",
+        ] {
+            let b = w.find(id).bounds();
+            assert!(
+                b.right() <= px(460.) && b.bottom() <= px(620.),
+                "{id}: {b:?}"
+            );
+        }
+        w.click("review-birthday-removal", cx);
+        w.render_frame(cx);
+        for id in ["confirm-birthday-removal", "keep-birthday"] {
+            let b = w.find(id).bounds();
+            assert!(
+                b.right() <= px(460.) && b.bottom() <= px(620.),
+                "{id}: {b:?}"
+            );
+        }
+        w.click("keep-birthday", cx);
+        w.render_frame(cx);
+        w.click("close-profile-editor", cx);
+        w.render_frame(cx);
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::Settings(S::SelfProfile {
+            generation: 1,
+            action: C::Cancel { serial: 1 }
+        }))
+    ));
     assert!(rx.try_recv().is_err());
 }

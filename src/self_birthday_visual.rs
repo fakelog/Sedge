@@ -3,7 +3,10 @@ use super::super::{
     Desktop,
     settings_ui_tests::{fixture_devices, fixture_profile},
 };
-use super::{ready, self_birthday_ui_tests::birthday};
+use super::{
+    ready,
+    self_birthday_ui_tests::{birthday, unknown_birthday},
+};
 use gpui_kit::{
     AppContext as _, Bounds, HeadlessAppContext, ScrollDelta, WindowBounds, WindowOptions,
     component::{Theme, ThemeMode},
@@ -19,12 +22,20 @@ use std::{
 use telegram_core::{
     AuthStage, Command, Event,
     privacy::Policy,
-    self_profile::{Command as C, Field},
+    self_profile::{Birthdate, Command as C, Field},
     settings::{SettingsCommand as S, SettingsEvent as E},
 };
 #[test]
 #[ignore = "Requires native software offscreen renderer and SEDGE_VISUAL_DIR; synthetic birthday/visibility only"]
 fn render_own_birthday_offscreen() {
+    render_birthday(false);
+}
+#[test]
+#[ignore = "Requires native software offscreen renderer and SEDGE_VISUAL_DIR; synthetic birthday removal only"]
+fn render_own_birthday_removal_offscreen() {
+    render_birthday(true);
+}
+fn render_birthday(removal: bool) {
     let out = PathBuf::from(std::env::var_os("SEDGE_VISUAL_DIR").expect("visual output"));
     assert!(out.is_absolute() && out.is_dir());
     for (name, width, height, dark, large, visibility) in [
@@ -45,6 +56,11 @@ fn render_own_birthday_offscreen() {
             Policy::Everyone,
         ),
     ] {
+        let name = if removal {
+            name.replace("own-birthday-", "own-birthday-removal-")
+        } else {
+            name.to_owned()
+        };
         let mut app = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(crate::attachments::SedgeAssets),
@@ -161,6 +177,49 @@ fn render_own_birthday_offscreen() {
                 }
             }))
         ));
+        if removal {
+            app.update_window(handle, |_, w, cx| {
+                view.update(cx, |ui, cx| {
+                    let old = Birthdate::new(29, 2, Some(2000));
+                    let value = if large {
+                        unknown_birthday(old)
+                    } else {
+                        birthday(old, visibility)
+                    };
+                    ui.receive(ready(1, value, None), w, cx);
+                });
+                w.render_frame(cx);
+                let b = w.find("review-birthday-removal").bounds();
+                assert!(b.right() <= px(width as f32) && b.bottom() <= px(height as f32));
+                assert!(w.find("birthday-visibility").visible());
+                if large {
+                    assert!(w.try_find("birthday-day").is_none());
+                }
+            })
+            .unwrap();
+            app.run_until_parked();
+            app.capture_screenshot(handle)
+                .unwrap()
+                .save(out.join(format!("{name}-form.png")))
+                .unwrap();
+            app.update_window(handle, |_, w, cx| {
+                w.click("review-birthday-removal", cx);
+                w.render_frame(cx);
+                assert!(w.try_find("close-profile-editor").is_none());
+                for id in ["confirm-birthday-removal", "keep-birthday"] {
+                    let b = w.find(id).bounds();
+                    assert!(b.right() <= px(width as f32) && b.bottom() <= px(height as f32));
+                }
+            })
+            .unwrap();
+            app.run_until_parked();
+            assert!(rx.try_recv().is_err());
+            app.capture_screenshot(handle)
+                .unwrap()
+                .save(out.join(format!("{name}-review.png")))
+                .unwrap();
+            continue;
+        }
         app.update_window(handle, |_, w, cx| {
             view.update(cx, |ui, cx| {
                 ui.receive(ready(1, birthday(None, visibility), None), w, cx)

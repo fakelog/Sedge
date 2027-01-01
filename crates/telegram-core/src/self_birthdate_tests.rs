@@ -27,7 +27,7 @@ fn full_date(d: Option<B>) -> Value {
 fn candidate(d: Option<B>, visibility: V) -> P {
     P::Birthday(BirthdaySnapshot {
         date: d,
-        visibility,
+        visibility: Some(visibility),
     })
 }
 fn connected() -> State {
@@ -425,4 +425,254 @@ fn birthday_with_explicit_year_retains_exact_year_and_does_not_change_visibility
         outcome(&s),
         Some(&Outcome::Verified(candidate(Some(next), V::Everyone)))
     );
+}
+
+fn removal_value(d: Option<B>) -> P {
+    P::Birthday(BirthdaySnapshot {
+        date: d,
+        visibility: None,
+    })
+}
+fn custom_visibility() -> Value {
+    json!({"@type":"userPrivacySettingRules","rules":[{"@type":"userPrivacySettingRuleAllowUsers","user_ids":[770001]},{"@type":"userPrivacySettingRuleRestrictAll"}]})
+}
+fn remove_confirm(s: &mut State, base: Snapshot) {
+    cmd(s, C::ConfirmBirthdayRemoval { serial: 1, base });
+}
+fn removal_reads(s: &mut State) -> (Value, Value) {
+    let m = physical(s, "getMe");
+    let f = physical(s, "getUserFullInfo");
+    assert_eq!(f["user_id"], 55);
+    assert!(
+        s.next_native_request().is_none(),
+        "removal checks no privacy getter or setter"
+    );
+    (m, f)
+}
+fn removal_read(s: &mut State, d: Option<B>) {
+    let (m, f) = removal_reads(s);
+    wire_reply(s, &f, full_date(d));
+    wire_reply(s, &m, own(55, "Synthetic", "Account"));
+}
+fn removal_queued(s: &mut State) -> B {
+    let old = date(12, 8, Some(2000));
+    let base = begin(s, Some(old), contacts());
+    remove_confirm(s, base);
+    removal_read(s, Some(old));
+    old
+}
+#[test]
+fn birthday_removal_is_separate_null_request_with_exact_own_absence() {
+    for (rules, expected_policy) in [
+        (contacts(), Some(V::Contacts)),
+        (custom_visibility(), None),
+        (
+            json!({"@type":"error","code":403,"message":"synthetic"}),
+            None,
+        ),
+    ] {
+        let mut s = connected();
+        let old = date(29, 2, None);
+        let base = begin(&mut s, Some(old), rules);
+        assert_eq!(
+            base.value,
+            P::Birthday(BirthdaySnapshot {
+                date: Some(old),
+                visibility: expected_policy
+            })
+        );
+        assert!(base.can_remove_birthday());
+        assert!(s.next_native_request().is_none());
+        remove_confirm(&mut s, base);
+        assert!(!s.requests.iter().any(|q| kind(q) == "setBirthdate"));
+        removal_read(&mut s, Some(old));
+        let q = physical(&mut s, "setBirthdate");
+        assert!(q.get("birthdate").is_some_and(Value::is_null));
+        assert_eq!(q.as_object().unwrap().len(), 3);
+        assert!(s.next_native_request().is_none());
+        // A privacy-only update is irrelevant to the user's deliberate removal.
+        privacy_update(&mut s, everyone());
+        own_update(&mut s, 56, None);
+        own_update(&mut s, 55, None);
+        s.consume(json!({"@type":"ok","@extra":"999999"}));
+        assert!(outcome(&s).is_none());
+        wire_reply(&mut s, &q, json!({"@type":"ok"}));
+        assert!(outcome(&s).is_none());
+        let (m, f) = removal_reads(&mut s);
+        wire_reply(&mut s, &m, own(55, "Synthetic", "Account"));
+        // TDLib output omits documented null object fields, or emits null.
+        let full = if expected_policy.is_some() {
+            full_date(None)
+        } else {
+            json!({"@type":"userFullInfo","birthdate":null})
+        };
+        wire_reply(&mut s, &f, full);
+        assert_eq!(outcome(&s), Some(&Outcome::Verified(removal_value(None))));
+        assert!(s.next_native_request().is_none());
+    }
+}
+#[test]
+fn unknown_birthday_audience_allows_only_removal_not_set_or_guessed_visibility() {
+    for rules in [
+        custom_visibility(),
+        json!({"@type":"error","code":403,"message":"synthetic"}),
+        json!({"@type":"userPrivacySettingRules","rules":[],"unknown":true}),
+    ] {
+        for desired in [
+            removal_value(None),
+            removal_value(Some(date(2, 3, None))),
+            candidate(Some(date(2, 3, None)), V::Nobody),
+        ] {
+            let mut s = connected();
+            let base = begin(&mut s, Some(date(1, 3, Some(2000))), rules.clone());
+            assert!(base.can_remove_birthday());
+            assert!(!base.accepts(&desired));
+            confirm(&mut s, base, desired);
+            assert!(matches!(outcome(&s), Some(Outcome::Rejected(_))));
+            assert!(s.next_native_request().is_none());
+        }
+    }
+}
+#[test]
+fn late_unavailable_visibility_offers_removal_only_after_exact_dispatched_own_date() {
+    let mut s = connected();
+    cmd(
+        &mut s,
+        C::Begin {
+            serial: 1,
+            field: Field::Birthday,
+        },
+    );
+    let (m, f, p) = read_requests(&mut s);
+    let old = date(2, 3, Some(2000));
+    wire_reply(&mut s, &m, own(55, "Synthetic", "Account"));
+    wire_reply(&mut s, &f, full_date(Some(old)));
+    s.tick_settings(Instant::now() + Duration::from_secs(60));
+    let base = ready_result(&s).unwrap();
+    assert_eq!(base.value, removal_value(Some(old)));
+    assert!(base.can_remove_birthday());
+    wire_reply(&mut s, &p, contacts());
+    assert_eq!(ready_result(&s).unwrap(), base);
+    remove_confirm(&mut s, base);
+    removal_read(&mut s, Some(old));
+    assert!(physical(&mut s, "setBirthdate")["birthdate"].is_null());
+}
+#[test]
+fn birthday_removal_rejects_empty_or_changed_date_wrong_owner_and_unsubmitted_reads() {
+    for variant in 0..6 {
+        let mut s = connected();
+        let old = date(12, 8, Some(2000));
+        let mut base = begin(
+            &mut s,
+            if variant == 0 { None } else { Some(old) },
+            contacts(),
+        );
+        if variant == 1 {
+            base.owner = 56;
+        }
+        remove_confirm(&mut s, base);
+        if variant >= 2 {
+            if variant == 5 {
+                let m = dispatch(&mut s, "getMe");
+                wire_reply(&mut s, &m, own(55, "Synthetic", "Account"));
+                let f = physical(&mut s, "getUserFullInfo");
+                wire_reply(&mut s, &f, full_date(Some(old)));
+                s.tick_settings(Instant::now() + Duration::from_secs(60));
+            } else {
+                let (m, f) = removal_reads(&mut s);
+                wire_reply(
+                    &mut s,
+                    &m,
+                    own(if variant == 2 { 56 } else { 55 }, "Synthetic", "Account"),
+                );
+                let full = match variant {
+                    3 => full_date(Some(date(13, 8, Some(2000)))),
+                    4 => {
+                        json!({"@type":"userFullInfo","birthdate":{"@type":"birthdate","day":31,"month":4,"year":0}})
+                    }
+                    _ => full_date(Some(old)),
+                };
+                wire_reply(&mut s, &f, full);
+            }
+        }
+        assert!(
+            matches!(outcome(&s), Some(Outcome::Rejected(_))),
+            "variant {variant}"
+        );
+        assert!(s.next_native_request().is_none());
+    }
+}
+#[test]
+fn birthday_removal_native_null_envelope_is_exact_and_revocable_before_wire() {
+    for variant in 0..8 {
+        let mut s = connected();
+        removal_queued(&mut s);
+        let idx = s
+            .requests
+            .iter()
+            .position(|q| kind(q) == "setBirthdate")
+            .unwrap();
+        match variant {
+            0=>s.requests[idx]["birthdate"]=json!({"@type":"birthdate","day":0,"month":0,"year":0}),
+            1=>{s.requests[idx].as_object_mut().unwrap().remove("birthdate");},
+            2=>s.requests[idx]["user_id"]=json!(56),
+            3=>s.requests[idx]["birthdate"]=json!({"@type":"birthdate","day":1,"month":2,"year":0}),
+            4=>own_update(&mut s,55,None),
+            5=>identity(&mut s,56),
+            6=>s.consume(json!({"@type":"updateConnectionState","state":{"@type":"connectionStateConnecting"}})),
+            _=>cmd(&mut s,C::Cancel{serial:1}),
+        }
+        assert!(s.next_native_request().is_none(), "variant {variant}");
+        s.tick_settings(Instant::now() + Duration::from_secs(60));
+        assert!(
+            matches!(outcome(&s), Some(Outcome::Rejected(_))),
+            "variant {variant}"
+        );
+    }
+    let mut s = connected();
+    assert!(!s.allow_native_profile_dispatch(
+        &json!({"@type":"setBirthdate","birthdate":null}),
+        Instant::now()
+    ));
+}
+#[test]
+fn birthday_removal_ack_is_not_absence_proof_and_never_retries_ambiguous_result() {
+    for variant in 0..7 {
+        let mut s = connected();
+        let old = removal_queued(&mut s);
+        let q = physical(&mut s, "setBirthdate");
+        if variant == 3 {
+            own_update(&mut s, 55, Some(date(5, 6, Some(2000))));
+        }
+        if variant == 4 {
+            s.consume(json!({"@type":"updateConnectionState","state":{"@type":"connectionStateConnecting"}}));
+        } else if variant == 5 {
+            s.tick_settings(Instant::now() + Duration::from_secs(60));
+        } else if variant == 6 {
+            wire_reply(
+                &mut s,
+                &q,
+                json!({"@type":"error","code":500,"message":"synthetic"}),
+            );
+        } else {
+            wire_reply(&mut s, &q, json!({"@type":"ok"}));
+            let (m, f) = removal_reads(&mut s);
+            wire_reply(
+                &mut s,
+                &m,
+                own(if variant == 2 { 56 } else { 55 }, "Synthetic", "Account"),
+            );
+            let full = match variant {
+                0 => full_date(Some(old)),
+                1 => json!({"@type":"userFullInfo","birthdate":false}),
+                _ => full_date(None),
+            };
+            wire_reply(&mut s, &f, full);
+        }
+        assert!(
+            matches!(outcome(&s), Some(Outcome::Unverified(_))),
+            "variant {variant}"
+        );
+        assert!(s.next_native_request().is_none());
+    }
 }

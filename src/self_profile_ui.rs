@@ -38,7 +38,10 @@ impl ProfileUi {
         self.flow.as_ref().is_some_and(|f| {
             matches!(
                 f.phase,
-                Phase::Pending | Phase::PhotoPending { .. } | Phase::Photo { picking: true, .. }
+                Phase::Pending
+                    | Phase::BirthdayRemovalPending
+                    | Phase::PhotoPending { .. }
+                    | Phase::Photo { picking: true, .. }
             )
         })
     }
@@ -67,7 +70,7 @@ enum Fields {
         day: Entity<InputState>,
         month: Entity<InputState>,
         year: Entity<InputState>,
-        visibility: Policy,
+        visibility: Option<Policy>,
         _changed: Vec<Subscription>,
     },
 }
@@ -146,7 +149,12 @@ impl Fields {
     fn focus(&self, w: &mut Window, cx: &mut Context<Desktop>) {
         match self {
             Self::Name { first, .. } => first.update(cx, |s, cx| s.focus(w, cx)),
-            Self::Birthday { day, .. } => day.update(cx, |s, cx| s.focus(w, cx)),
+            Self::Birthday {
+                day,
+                visibility: Some(_),
+                ..
+            } => day.update(cx, |s, cx| s.focus(w, cx)),
+            Self::Birthday { .. } => {}
             Self::Username { input, .. } => input.update(cx, |s, cx| s.focus(w, cx)),
             Self::Bio { input, .. } => input.update(cx, |s, cx| s.focus(w, cx)),
         }
@@ -171,6 +179,7 @@ impl Fields {
                 visibility,
                 ..
             } => {
+                let visibility = (*visibility)?;
                 let (day, month, year) = (day.read(cx), month.read(cx), year.read(cx));
                 if day.is_composing() || month.is_composing() || year.is_composing() {
                     return None;
@@ -194,7 +203,7 @@ impl Fields {
                 };
                 Some(Value::Birthday(BirthdaySnapshot {
                     date: Some(Birthdate::new(day, month, year)?),
-                    visibility: *visibility,
+                    visibility: Some(visibility),
                 }))
             }
             Self::Username { input, .. } => {
@@ -246,6 +255,11 @@ enum Phase {
         fields: Fields,
         desired: Value,
     },
+    ReviewingBirthdayRemoval {
+        base: Snapshot,
+        fields: Fields,
+    },
+    BirthdayRemovalPending,
     Pending,
     PhotoPending {
         preview: Arc<RenderImage>,
@@ -262,11 +276,12 @@ fn title(field: Field) -> &'static str {
         Field::Birthday => "Your birthday",
     }
 }
-fn birthday_visibility(policy: Policy) -> &'static str {
+fn birthday_visibility(policy: Option<Policy>) -> &'static str {
     match policy {
-        Policy::Everyone => "Everyone",
-        Policy::Contacts => "Your Telegram contacts",
-        Policy::Nobody => "Nobody else",
+        Some(Policy::Everyone) => "Everyone",
+        Some(Policy::Contacts) => "Your Telegram contacts",
+        Some(Policy::Nobody) => "Nobody else",
+        None => "Unknown or custom rules",
     }
 }
 fn birthday_label(date: Option<Birthdate>) -> String {
@@ -317,7 +332,7 @@ fn birthdate_input(
         })
         .child(Input::new(state).id(id).aria_label(label))
 }
-fn birthday_visibility_detail(policy: Policy, cx: &App) -> impl IntoElement {
+fn birthday_visibility_detail(policy: Option<Policy>, cx: &App) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(
@@ -545,7 +560,7 @@ impl Desktop {
                                     && matches!(&base.value,Value::Photo(p) if p.main.is_none_or(|m|m.id!=0) && p.public!=Some(0))
                                 || field == Field::Birthday
                                     && base.bio_limit.is_none()
-                                    && matches!(&base.value,Value::Birthday(p) if p.date.is_none_or(Birthdate::valid_calendar))) =>
+                                    && matches!(&base.value,Value::Birthday(p) if p.date.is_none_or(Birthdate::valid_calendar) && (p.visibility.is_some() || p.date.is_some()))) =>
                     {
                         if let Value::Bio(text) = &base.value {
                             p.bio = Some(text.clone());
@@ -560,6 +575,9 @@ impl Desktop {
                             self.navigation.settings.focus(w, cx);
                         } else {
                             let fields = Fields::new(&base, w, cx);
+                            if matches!(&base.value,Value::Birthday(b) if b.visibility.is_none()) {
+                                self.navigation.settings.focus(w, cx);
+                            }
                             flow.phase = Phase::Editing { base, fields };
                         }
                     }
@@ -606,11 +624,14 @@ impl Desktop {
                 mut outcome,
             } if serial == flow.serial => {
                 if matches!(&outcome, Outcome::Verified(_) | Outcome::Unverified(_))
-                    && !matches!(flow.phase, Phase::Pending | Phase::PhotoPending { .. })
+                    && !matches!(
+                        flow.phase,
+                        Phase::Pending | Phase::BirthdayRemovalPending | Phase::PhotoPending { .. }
+                    )
                 {
                     return;
                 }
-                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field || matches!(v,Value::Photo(p) if p.sticker || p.main.is_none_or(|m|m.id==0||m.animated)) || matches!(v,Value::Birthday(p) if p.date.is_none_or(|d|!d.valid_calendar())))
+                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field || matches!(v,Value::Photo(p) if p.sticker || p.main.is_none_or(|m|m.id==0||m.animated)) || matches!(v,Value::Birthday(p) if if matches!(flow.phase,Phase::BirthdayRemovalPending) { p.date.is_some() || p.visibility.is_some() } else { p.date.is_none_or(|d|!d.valid_calendar()) || p.visibility.is_none() }))
                 {
                     outcome = Outcome::Unverified(
                         "The updated profile field could not be verified. Refresh account details."
@@ -908,6 +929,122 @@ impl Desktop {
             cx.notify();
         }
     }
+    fn review_birthday_removal(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace_ready()
+            || self.contact_management.busy()
+            || self.block_user.busy()
+            || self.profile_media_busy()
+            || w.has_active_dialog(cx)
+            || w.has_active_sheet(cx)
+        {
+            return;
+        }
+        let Some(flow) = self
+            .settings
+            .view
+            .as_mut()
+            .filter(|v| v.generation == generation && v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_mut())
+            .filter(|f| {
+                f.serial == serial
+                    && f.field == Field::Birthday
+                    && matches!(&f.phase,Phase::Editing{base,..} if base.can_remove_birthday())
+            })
+        else {
+            return;
+        };
+        if let Phase::Editing { base, fields } = std::mem::replace(&mut flow.phase, Phase::Loading)
+        {
+            flow.phase = Phase::ReviewingBirthdayRemoval { base, fields };
+            self.navigation.settings.focus(w, cx);
+            cx.notify();
+        }
+    }
+    fn keep_birthday(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(flow) = self
+            .settings
+            .view
+            .as_mut()
+            .filter(|v| v.generation == generation && v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_mut())
+            .filter(|f| {
+                f.serial == serial && matches!(f.phase, Phase::ReviewingBirthdayRemoval { .. })
+            })
+        else {
+            return;
+        };
+        if let Phase::ReviewingBirthdayRemoval { base, fields } =
+            std::mem::replace(&mut flow.phase, Phase::Loading)
+        {
+            self.navigation.settings.focus(w, cx);
+            fields.focus(w, cx);
+            flow.phase = Phase::Editing { base, fields };
+            cx.notify();
+        }
+    }
+    fn confirm_birthday_removal(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace_ready()
+            || self.contact_management.busy()
+            || self.block_user.busy()
+            || self.profile_media_busy()
+            || w.has_active_dialog(cx)
+            || w.has_active_sheet(cx)
+        {
+            return;
+        }
+        let Some(base) = self
+            .settings
+            .view
+            .as_ref()
+            .filter(|v| v.generation == generation && v.tab == Tab::Account)
+            .and_then(|v| v.self_profile.flow.as_ref())
+            .filter(|f| f.serial == serial && f.field == Field::Birthday)
+            .and_then(|f| match &f.phase {
+                Phase::ReviewingBirthdayRemoval { base, .. } if base.can_remove_birthday() => {
+                    Some(base.clone())
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if self.command(
+            Command::Settings(SettingsCommand::SelfProfile {
+                generation,
+                action: C::ConfirmBirthdayRemoval { serial, base },
+            }),
+            cx,
+        ) {
+            self.settings
+                .view
+                .as_mut()
+                .unwrap()
+                .self_profile
+                .flow
+                .as_mut()
+                .unwrap()
+                .phase = Phase::BirthdayRemovalPending;
+            cx.notify();
+        }
+    }
     fn confirm_self_profile(
         &mut self,
         generation: u64,
@@ -1113,7 +1250,7 @@ impl Desktop {
                 }
             }
             Phase::Editing { base, fields } => {
-                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported.",Field::Photo=>unreachable!("photo editor"),Field::Birthday=>"Enter day and month as numbers. Year is optional (1800 or later, not in the future)." }));
+                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported.",Field::Photo=>unreachable!("photo editor"),Field::Birthday=>if matches!(&base.value,Value::Birthday(b) if b.visibility.is_none()){ "Editing requires verified visibility. You can still remove this birthday." }else{ "Enter day and month as numbers. Year is optional (1800 or later, not in the future)." } }));
                 match fields {
                     Fields::Name { first, last, .. } => {
                         panel = panel
@@ -1138,20 +1275,24 @@ impl Desktop {
                         visibility,
                         ..
                     } => {
-                        panel = panel
-                            .child(birthday_visibility_detail(*visibility, cx))
-                            .child(
-                                h_flex()
-                                    .items_start()
-                                    .gap_3()
-                                    .child(birthdate_input(day, "birthday-day", "Day"))
-                                    .child(birthdate_input(
-                                        month,
-                                        "birthday-month",
-                                        "Month (1–12)",
-                                    )),
-                            )
-                            .child(birthdate_input(year, "birthday-year", "Year (optional)"));
+                        panel = panel.child(birthday_visibility_detail(*visibility, cx));
+                        if visibility.is_some() {
+                            panel = panel
+                                .child(
+                                    h_flex()
+                                        .items_start()
+                                        .gap_3()
+                                        .child(birthdate_input(day, "birthday-day", "Day"))
+                                        .child(birthdate_input(
+                                            month,
+                                            "birthday-month",
+                                            "Month (1–12)",
+                                        )),
+                                )
+                                .child(birthdate_input(year, "birthday-year", "Year (optional)"));
+                        } else {
+                            panel = panel.child(value_labels(&base.value, cx));
+                        }
                     }
                     Fields::Bio { input, .. } => {
                         let editor = input.clone();
@@ -1244,6 +1385,25 @@ impl Desktop {
                         .child(value_labels(desired, cx));
                 }
             }
+            Phase::ReviewingBirthdayRemoval { base, .. } => {
+                if let Value::Birthday(b) = &base.value {
+                    panel = panel
+                        .child(div().text_sm().font_semibold().child("Remove your birthday from Telegram?"))
+                        .child(h_flex().items_start().gap_3()
+                            .child(div().flex_1().min_w_0().child(detail("Current birthday",birthday_label(b.date),cx)))
+                            .child(div().flex_1().min_w_0().child(detail("After removing",birthday_label(None),cx))))
+                        .child(div().text_sm().child("Current birthday visibility: ".to_owned()+birthday_visibility(b.visibility)))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Removes day, month and any year from your Telegram profile. Sedge does not change or recheck your privacy rule."));
+                }
+            }
+            Phase::BirthdayRemovalPending => {
+                panel = panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Waiting for Telegram to confirm and report no birthday…"),
+                );
+            }
             Phase::PhotoPending { preview, dimension } => {
                 panel = panel.child(div().id("own-photo-preview").test_support().role(Role::Image).aria_label("Submitted profile JPEG preview")
                     .child(img(preview.clone()).size(rems(9.)).object_fit(ObjectFit::Contain)))
@@ -1264,6 +1424,7 @@ impl Desktop {
                         "Telegram confirmed the upload and reports a new static main profile photo. The processed image was not independently downloaded.".into(),
                         false,
                     ),
+                    Outcome::Verified(Value::Birthday(b)) if b.date.is_none() => ("Telegram accepted the removal and reports no birthday. Sedge did not request a privacy change.".into(),false),
                     Outcome::Verified(Value::Birthday(_)) => ("Telegram accepted the change; the current native birthday and visibility match.".into(),false),
                     Outcome::Verified(_) => (
                         "Telegram accepted the change and its current profile matches.".into(),
@@ -1287,7 +1448,10 @@ impl Desktop {
                 );
             }
         }
-        if !matches!(flow.phase, Phase::Pending | Phase::PhotoPending { .. }) {
+        if !matches!(
+            flow.phase,
+            Phase::Pending | Phase::BirthdayRemovalPending | Phase::PhotoPending { .. }
+        ) {
             let done = matches!(flow.phase, Phase::Finished(_));
             let close = Button::new("close-profile-editor")
                 .label(if done { "Done" } else { "Cancel" })
@@ -1306,7 +1470,11 @@ impl Desktop {
             {
                 footer = footer.child(choose_photo_button(generation, serial, false, *picking, cx));
             }
-            footer = footer.child(close);
+            // Keep birthday returns to the editor; a second Cancel on the
+            // same confirmation would duplicate that safe choice.
+            if !matches!(flow.phase, Phase::ReviewingBirthdayRemoval { .. }) {
+                footer = footer.child(close);
+            }
             match &flow.phase {
                 Phase::Photo {
                     selected, picking, ..
@@ -1322,20 +1490,53 @@ impl Desktop {
                     );
                 }
                 Phase::Editing { base, fields } => {
-                    let can_review = fields.value(cx).is_some_and(|value| base.accepts(&value));
-                    footer = footer.child(
-                        Button::new("review-profile-change")
-                            .primary()
-                            .label(if flow.field == Field::Username {
-                                "Check availability"
-                            } else {
-                                "Review change"
-                            })
-                            .disabled(!can_review)
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.review_self_profile(generation, serial, w, cx)
-                            })),
-                    );
+                    if base.can_remove_birthday() {
+                        footer = footer.child(
+                            Button::new("review-birthday-removal")
+                                .when(matches!(&base.value,Value::Birthday(b) if b.visibility.is_none()),|b|b.outline())
+                                .when(matches!(&base.value,Value::Birthday(b) if b.visibility.is_some()),|b|b.ghost())
+                                .label("Remove…")
+                                .accessibility_label("Review birthday removal")
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.review_birthday_removal(generation, serial, w, cx)
+                                })),
+                        );
+                    }
+                    if !matches!(&base.value,Value::Birthday(b) if b.visibility.is_none()) {
+                        let can_review = fields.value(cx).is_some_and(|value| base.accepts(&value));
+                        footer = footer.child(
+                            Button::new("review-profile-change")
+                                .primary()
+                                .label(if flow.field == Field::Username {
+                                    "Check availability"
+                                } else {
+                                    "Review change"
+                                })
+                                .disabled(!can_review)
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.review_self_profile(generation, serial, w, cx)
+                                })),
+                        );
+                    }
+                }
+                Phase::ReviewingBirthdayRemoval { .. } => {
+                    footer = footer
+                        .child(
+                            Button::new("keep-birthday")
+                                .ghost()
+                                .label("Keep birthday")
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.keep_birthday(generation, serial, w, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-birthday-removal")
+                                .danger()
+                                .label("Remove birthday")
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.confirm_birthday_removal(generation, serial, w, cx)
+                                })),
+                        );
                 }
                 Phase::Reviewing { .. } => {
                     footer = footer

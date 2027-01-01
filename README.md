@@ -146,10 +146,12 @@ restart reconciliation have not been qualified.
   setting/replacement uses a valid day and month with an optional year, no guessed
   date, and an explicit review of the current simple Telegram birthday audience.
   The exact birthday and visibility rules are checked before sending and after
-  native acceptance; Sedge does not change privacy. Custom or unreadable birthday
-  visibility is not editable here. Reads are current native state, not a forced
-  server refresh. Authenticated birthday changes NOT_RUN; removal, phone,
-  public/fallback and animated photo editing remain unsupported.
+  native acceptance. Removing an existing birthday is a separate review and
+  native null request with exact own absence readback, even when its audience
+  is custom or unreadable. Sedge does not change or recheck privacy during
+  removal. Reads are current native state, not a forced server refresh.
+  Authenticated birthday changes NOT_RUN; phone, public/fallback and animated
+  photo editing remain unsupported.
   Another device's session can be revoked explicitly, with a subsequent authoritative session-list check. Privacy
   settings show phone number, last seen/online and profile photo visibility;
   simple policies have reviewed changes, while ordered custom rules are read-only.
