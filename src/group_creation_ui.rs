@@ -109,7 +109,7 @@ impl Desktop {
             && !self.chat_tools.switch_busy()
             && !self.forwarding.active()
             && !self.reactions.active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.voice_recorder.active_work()
             && !self.read_date_lookup_active()

@@ -33,6 +33,7 @@ pub(crate) struct Desktop {
     pub(crate) read_receipts: crate::read_receipts::ReadReceipts,
     pub contacts: crate::contacts::Contacts,
     pub member_overview: crate::member_overview::MemberOverview,
+    pub(crate) profile_photos: crate::profile_photo_ui::ProfilePhotoUi,
     pub group_info: crate::group_info::GroupInfoUi,
     pub contact_management: crate::contact_management::ContactManagement,
     pub(crate) contact_cards: crate::contact_card_ui::ContactCardUi,
@@ -348,6 +349,7 @@ impl Desktop {
                 view.leave_poll_voters(w, cx);
                 view.leave_folder_creation(w, cx);
                 view.leave_contact_group_workflow(cx);
+                view.close_profile_photos(w, cx);
                 view.dismiss_hidden_animation(w, cx);
                 view.close_bot_callback(w, cx);
                 view.interrupt_content_open();
@@ -378,6 +380,7 @@ impl Desktop {
                 view.leave_poll_voters(w, cx);
                 view.leave_folder_creation(w, cx);
                 view.leave_contact_group_workflow(cx);
+                view.close_profile_photos(w, cx);
                 view.dismiss_hidden_animation(w, cx);
                 view.close_bot_callback(w, cx);
                 view.interrupt_content_open();
@@ -421,6 +424,7 @@ impl Desktop {
             text_delivery: Default::default(),
             contacts: Default::default(),
             member_overview: Default::default(),
+            profile_photos: Default::default(),
             group_info: Default::default(),
             contact_management: Default::default(),
             contact_cards: Default::default(),
@@ -692,10 +696,10 @@ impl Desktop {
         {
             self.bot_keyboard.revoke();
         }
-        if self.member_overview.active()
+        if self.person_info_active()
             && (command.requires_chat_scope()
                 || matches!(&command, Command::Thread(_) | Command::Forum(_)))
-            && !matches!(&command, Command::Members(_))
+            && !matches!(&command, Command::Members(_) | Command::ProfilePhotos(_))
         {
             return false;
         }
@@ -950,6 +954,7 @@ impl Desktop {
         self.reset_contact_card(w, cx);
         self.reset_contact_management(w, cx);
         self.reset_context_block(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.private_drafts = Default::default();
@@ -1168,6 +1173,7 @@ impl Desktop {
         self.leave_poll_creation_scope(w, cx);
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.leave_poll_stop_scope(w, cx);
@@ -1401,6 +1407,7 @@ impl Desktop {
         self.reset_voice(w, cx);
         self.dismiss_video(w, cx);
         self.reset_context_block(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.clear_forward_on_session_close(w, cx);
@@ -1589,6 +1596,7 @@ impl Desktop {
             Event::ContactManagement(event) => self.receive_contact_management(event, w, cx),
             Event::Contacts(event) => self.receive_contacts(event, w, cx),
             Event::Members(event) => self.receive_members(event, w, cx),
+            Event::ProfilePhotos(event) => self.receive_profile_photos(event, w, cx),
             Event::GroupInfo(event) => self.receive_group_info(event, w, cx),
             Event::BlockUser(event) => self.receive_context_block(event, w, cx),
             Event::Settings(event) => self.receive_settings(event, w, cx),
@@ -2246,6 +2254,7 @@ impl Desktop {
         self.reconcile_text_edit(w, cx);
         self.reconcile_read_date_ui(w, cx);
         self.reconcile_bot_callback(w, cx);
+        self.reconcile_profile_photos(w, cx);
         self.reconcile_photo(w, cx);
         self.reconcile_export(w, cx);
         self.reconcile_location(w, cx);

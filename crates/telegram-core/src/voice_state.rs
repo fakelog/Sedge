@@ -77,7 +77,7 @@ impl State {
     fn voice_context_available(&self) -> bool {
         self.ready_for_actions()
             && !self.settings_workspace_open()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.contacts_workspace_open()
             && !self.contact_management_busy()

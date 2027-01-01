@@ -198,7 +198,7 @@ impl State {
             && !self.receipt_organization_blocked(chat)
             && !self.settings_workspace_open()
             && !self.contacts_workspace_open()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.read_date_active()
             && !self.bot_action_active()
             && !self.schedule_edit_native_write_pending()

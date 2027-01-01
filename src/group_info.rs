@@ -143,7 +143,7 @@ impl Desktop {
         if self.workspace_ready()
             && !self.settings.visible()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.read_date_lookup_active()
             && !self.bot_keyboard.active()
             && !self.contacts.export_scope_blocked()

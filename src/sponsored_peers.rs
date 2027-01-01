@@ -260,7 +260,7 @@ impl Desktop {
             && !self.video_viewer.active()
             && !self.exports.busy()
             && !self.forwarding.active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.reactions.active()
             && !self.voice_recorder.modal_active()

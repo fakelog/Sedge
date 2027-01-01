@@ -20,7 +20,7 @@ impl State {
             || crate::sponsored::is_sponsored_id(message)
             || self.settings.export_scope_blocked()
             || self.contacts.export_scope_blocked()
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || self.contact_management_busy()
             || self.context_block_busy()

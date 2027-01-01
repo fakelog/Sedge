@@ -96,6 +96,22 @@ impl PhotoViewer {
     pub(crate) fn available(&self) -> bool {
         self.inflight.is_none() && self.current.is_none()
     }
+    /// One shared decode slot, including a profile image whose view closed
+    /// while its bounded decode was still running.
+    pub(crate) fn reserve_profile_decode(&mut self) -> Option<u64> {
+        if !self.available() {
+            return None;
+        }
+        let token = self.sequence.checked_add(1)?;
+        self.sequence = token;
+        self.inflight = Some(token);
+        Some(token)
+    }
+    pub(crate) fn release_profile_decode(&mut self, token: u64) {
+        if self.inflight == Some(token) {
+            self.inflight = None;
+        }
+    }
     #[cfg(all(test, feature = "ui-tests"))]
     pub(crate) fn viewing(&self) -> bool {
         self.current.is_some()
@@ -223,6 +239,69 @@ pub(crate) fn decode_cached_sticker(
         },
     )
 }
+pub(crate) fn decode_profile_photo(
+    photo: &telegram_core::profile_photos::ReadyPhoto,
+) -> Result<DecodedPhoto, String> {
+    let bytes = photo
+        .proof
+        .read_verified(photo.file_id, telegram_core::profile_photos::MAX_BYTES)?;
+    let decoded = decode_photo(&bytes)?;
+    if (decoded.width, decoded.height) != (photo.row.width, photo.row.height) {
+        return Err("Photo dimensions no longer match the native profile photo.".into());
+    }
+    Ok(decoded)
+}
+
+/// Shared presentation for an exact, bounded local photo or static sticker.
+/// Each caller owns the native RenderImage lifetime.
+pub(crate) fn render_static_image(
+    photo: &DecodedPhoto,
+    id: &'static str,
+    alt: String,
+    caption: String,
+    sticker: bool,
+    width_cap: f32,
+    vertical_margin: f32,
+    w: &Window,
+    cx: &App,
+) -> AnyElement {
+    let viewport = w.viewport_size();
+    let max_w = (f32::from(viewport.width) - 96.).clamp(120., width_cap);
+    let max_h = (f32::from(viewport.height) - vertical_margin)
+        .clamp(100., if sticker { 340. } else { 650. });
+    let ratio = (max_w / photo.width as f32)
+        .min(max_h / photo.height as f32)
+        .min(1.);
+    let width = (photo.width as f32 * ratio).max(1.);
+    let height = (photo.height as f32 * ratio).max(1.);
+    v_flex()
+        .gap_3()
+        .items_center()
+        .child(
+            div()
+                .id(id)
+                .role(Role::Image)
+                .aria_label(alt)
+                .w_full()
+                .flex()
+                .justify_center()
+                .bg(cx.theme().muted)
+                .child(
+                    img(photo.image.clone())
+                        .w(px(width))
+                        .h(px(height))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .test_support(),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(caption),
+        )
+        .into_any_element()
+}
 pub(crate) fn photo_available(m: &Message, t: MediaTarget) -> bool {
     StaticKind::of(m, t) == Some(StaticKind::Photo)
 }
@@ -234,7 +313,7 @@ impl Desktop {
         if !self.workspace_ready()
             || self.scoped_history_active()
             || self.edit_media_scope_busy(target.chat)
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.attachments.sticker_picker_active()
             || self.attachments.video_review_active()
@@ -480,60 +559,29 @@ impl Render for PhotoPanel {
                         .child(reason.clone()),
                 )
                 .into_any_element(),
-            PhotoContent::Ready(photo) => {
-                let viewport = w.viewport_size();
-                let max_w = (f32::from(viewport.width) - 96.)
-                    .clamp(120., if sticker.is_some() { 340. } else { 820. });
-                let max_h = (f32::from(viewport.height) - 200.)
-                    .clamp(100., if sticker.is_some() { 340. } else { 650. });
-                let ratio = (max_w / photo.width as f32)
-                    .min(max_h / photo.height as f32)
-                    .min(1.0);
-                let width = (photo.width as f32 * ratio).max(1.);
-                let height = (photo.height as f32 * ratio).max(1.);
-                v_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .id(if sticker.is_some() {
-                                "downloaded-sticker"
-                            } else {
-                                "downloaded-photo"
-                            })
-                            .role(Role::Image)
-                            .aria_label(format!(
-                                "Downloaded {title}{}, {} by {} pixels",
-                                sticker
-                                    .filter(|s| !s.emoji.is_empty())
-                                    .map(|s| format!(", {}", s.emoji))
-                                    .unwrap_or_default(),
-                                photo.width,
-                                photo.height
-                            ))
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .bg(cx.theme().muted)
-                            .child(
-                                img(photo.image.clone())
-                                    .w(px(width))
-                                    .h(px(height))
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} × {} · Downloaded {title}",
-                                photo.width, photo.height
-                            )),
-                    )
-                    .into_any_element()
-            }
+            PhotoContent::Ready(photo) => render_static_image(
+                photo,
+                if sticker.is_some() {
+                    "downloaded-sticker"
+                } else {
+                    "downloaded-photo"
+                },
+                format!(
+                    "Downloaded {title}{}, {} by {} pixels",
+                    sticker
+                        .filter(|s| !s.emoji.is_empty())
+                        .map(|s| format!(", {}", s.emoji))
+                        .unwrap_or_default(),
+                    photo.width,
+                    photo.height
+                ),
+                format!("{} × {} · Downloaded {title}", photo.width, photo.height),
+                sticker.is_some(),
+                if sticker.is_some() { 340. } else { 820. },
+                200.,
+                w,
+                cx,
+            ),
         };
         let weak = self.owner.clone();
         let token = self.token;

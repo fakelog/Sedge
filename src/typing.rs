@@ -123,7 +123,7 @@ impl Desktop {
             && !w.has_active_dialog(cx)
             && !w.has_active_sheet(cx)
             && !self.contacts.export_scope_blocked()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.read_date_lookup_active()
             && !self.bot_keyboard.active()

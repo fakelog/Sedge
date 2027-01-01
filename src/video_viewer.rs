@@ -262,7 +262,7 @@ impl Desktop {
             && !self.text_delivery.modal_active()
             && !self.settings.visible()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.attachments.sticker_picker_active()
             && !self.attachments.video_review_active()

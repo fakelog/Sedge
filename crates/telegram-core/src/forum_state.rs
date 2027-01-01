@@ -354,7 +354,7 @@ impl State {
         if generation <= self.forum.latest
             || self.thread.active()
             || self.contacts_workspace_open()
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || !self.forum_session_ready()
             || self.view.chat != chat

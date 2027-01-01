@@ -265,7 +265,7 @@ impl Desktop {
             && self.conversation.chat_id == Some(chat)
             && self.discovery.global_scope().is_none()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.read_date_lookup_active()
             && !self.settings.visible()

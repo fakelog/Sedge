@@ -195,6 +195,7 @@ impl Desktop {
         }
         self.dismiss_voice(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.contacts.sequence += 1;

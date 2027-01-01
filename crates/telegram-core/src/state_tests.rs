@@ -2872,3 +2872,6 @@ mod group_creation_tests;
 
 #[path = "member_add_tests.rs"]
 mod member_add_tests;
+
+#[path = "profile_photo_tests.rs"]
+mod profile_photo_tests;

@@ -33,6 +33,7 @@ mod poll_voter_ui;
 mod polls;
 mod private_drafts;
 mod profile;
+mod profile_photo_ui;
 mod profile_switch;
 mod quote_ui;
 mod reactions;

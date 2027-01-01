@@ -170,7 +170,7 @@ impl Desktop {
             && !self.conversation.loading
             && !self.settings.visible()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.read_date_lookup_active()
             && !self.edit_request_in(chat)

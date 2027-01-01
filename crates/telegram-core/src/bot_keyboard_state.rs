@@ -366,7 +366,7 @@ impl State {
             || self.settings.export_scope_blocked()
             || self.contacts.export_scope_blocked()
             || self.search.export_scope_blocked()
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || self.read_date_active()
             || self.text_edit.busy(chat)

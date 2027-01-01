@@ -106,7 +106,7 @@ impl State {
             || self.auth != crate::AuthStage::Ready
             || self.account.signing_out()
             || self.settings_workspace_open()
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || self.context_block_busy()
             || (self.advanced_text_blocks_person(p.user)
@@ -320,7 +320,7 @@ impl State {
                 };
                 if self.contact_management_busy()
                     || self.context_block_busy()
-                    || self.members_open()
+                    || self.person_info_open()
                     || self.group_info_open()
                     || user.is_none()
                     || user.is_some_and(|user| {

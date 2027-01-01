@@ -65,7 +65,7 @@ impl Desktop {
     pub(crate) fn add_contact_available(&self, chat: i64, cx: &App) -> bool {
         self.workspace_ready()
             && !self.settings.visible()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.block_user.busy()
             && !self.text_delivery.modal_active()
@@ -85,7 +85,7 @@ impl Desktop {
     fn management_source_current(&self, source: &ManageSource, cx: &App) -> bool {
         self.workspace_ready()
             && !self.settings.visible()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.block_user.busy()
             && !self.text_delivery.modal_active()

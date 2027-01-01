@@ -69,7 +69,7 @@ impl State {
             && self.sponsored.latest_history == Some(scope)
             && !self.view.anchored
             && !self.scoped_history_active()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.read_date_active()
             && !self.bot_action_active()

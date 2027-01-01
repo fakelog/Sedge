@@ -89,6 +89,11 @@ impl Inbox {
     pub fn can_add_contact(&self, id: i64) -> bool {
         self.known.get(&id).is_some_and(|c| c.can_add_contact)
     }
+    pub fn can_view_profile_photos(&self, id: i64) -> bool {
+        self.known
+            .get(&id)
+            .is_some_and(|c| c.can_view_profile_photos)
+    }
     pub fn can_block_user(&self, id: i64) -> bool {
         self.known.get(&id).is_some_and(|c| c.can_block_user)
     }

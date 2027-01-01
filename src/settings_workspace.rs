@@ -232,6 +232,7 @@ impl Desktop {
         self.leave_poll_creation_scope(w, cx);
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.leave_poll_stop_scope(w, cx);

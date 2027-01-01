@@ -151,7 +151,7 @@ impl State {
             && !self.view.anchored
             && !self.view.fetching
             && !self.scoped_history_active()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.cache_removal.busy()
             && !self.settings.export_scope_blocked()

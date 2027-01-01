@@ -402,7 +402,7 @@ impl State {
             && self.view.chat == chat
             && !self.view.anchored
             && self.access.sticker_catalog_allowed(chat)
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.read_date_active()
             && !self.bot_action_active()

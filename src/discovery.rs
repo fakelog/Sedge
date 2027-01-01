@@ -572,6 +572,7 @@ impl Desktop {
         }
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         if scope.is_global() && Self::narrow(w) && !self.show_inbox {
@@ -621,7 +622,7 @@ impl Desktop {
         self.workspace_ready()
             && !self.settings.visible()
             && !self.contacts.export_scope_blocked()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.contact_management.busy()
             && !self.block_user.busy()
             && self.show_inbox
@@ -803,7 +804,7 @@ impl Desktop {
             && !w.has_active_sheet(cx)
             && !self.contact_management.busy()
             && !self.block_user.busy()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.forwarding.active()
             && !self.reactions.active()
@@ -1559,6 +1560,7 @@ impl Desktop {
         self.leave_poll_creation_scope(w, cx);
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.leave_poll_stop_scope(w, cx);

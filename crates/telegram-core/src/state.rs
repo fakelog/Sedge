@@ -50,6 +50,8 @@ mod organization;
 mod poll_creation;
 #[path = "polls.rs"]
 mod polls;
+#[path = "profile_photo_state.rs"]
+mod profile_photo_state;
 #[path = "reactions.rs"]
 mod reactions;
 #[path = "receipt_state.rs"]
@@ -192,6 +194,7 @@ enum Request {
     FolderCreate(folder_creation_state::Op),
     GroupCreate(group_creation_state::Op),
     MemberAdd(member_add_state::Op),
+    ProfilePhoto(profile_photo_state::Op),
     PollVoters(polls::voters::Op),
     ContactCard(u64, contact_card_state::Step),
     StaticLocation(u64, location_state::Step),
@@ -491,6 +494,7 @@ pub(super) struct State {
     folder_creation: folder_creation_state::Creating,
     group_creation: group_creation_state::Creating,
     member_add: member_add_state::MemberAdding,
+    profile_photos: profile_photo_state::ProfilePhotos,
     organization: organization::Organization,
     forum: forum_state::ForumWorkspace,
     scoped_sends: scoped_send::ScopedSends,
@@ -555,6 +559,7 @@ impl State {
             && !self.folder_creation.busy()
             && !self.group_creation.active()
             && !self.member_add.active()
+            && !self.profile_photos.busy()
             && !self.organization.switch_busy()
             && !self.video_upload.active_work()
             && !self.album_upload.active_work()
@@ -601,6 +606,7 @@ impl State {
             folder_creation: Default::default(),
             group_creation: Default::default(),
             member_add: Default::default(),
+            profile_photos: Default::default(),
             organization: Default::default(),
             forum: Default::default(),
             scoped_sends: Default::default(),
@@ -709,6 +715,7 @@ impl State {
             self.tick_folder_creation();
             self.tick_group_creation();
             self.tick_member_add();
+            self.tick_profile_photos();
             self.recheck_members_scope();
             self.recheck_group_info_scope();
             self.recheck_contact_card_scope();
@@ -787,6 +794,7 @@ impl State {
             c.can_send_reviewed_basic = basic;
             let add = self.access.add_contact_candidate(c.id).is_some();
             let block = self.access.block_user_candidate(c.id).is_some();
+            let photos = self.access.profile_photo_peer(c.id).is_some();
             let kind = self.access.member_target(c.id).map(|target| target.kind);
             let changed = video_changed
                 || album_changed
@@ -795,10 +803,12 @@ impl State {
                 || basic_changed
                 || c.can_add_contact != add
                 || c.can_block_user != block
+                || c.can_view_profile_photos != photos
                 || c.member_kind != kind;
             c.member_kind = kind;
             c.can_add_contact = add;
             c.can_block_user = block;
+            c.can_view_profile_photos = photos;
             c.order = self.lists.order(c.id, ChatList::Main);
             c.pinned = self.lists.pinned(c.id, ChatList::Main);
             c.forum_available = self.access.forum_available(c.id);
@@ -920,6 +930,7 @@ impl State {
                 can_send_reviewed_basic: self.access.reviewed_basic_target(id).is_some(),
                 can_add_contact: self.access.add_contact_candidate(id).is_some(),
                 can_block_user: self.access.block_user_candidate(id).is_some(),
+                can_view_profile_photos: self.access.profile_photo_peer(id).is_some(),
                 member_kind: self.access.member_target(id).map(|target| target.kind),
             },
         );
@@ -939,6 +950,13 @@ impl State {
         ) || matches!(kind(raw), "createChatFolder")
         {
             return self.allow_folder_creation_dispatch(raw);
+        }
+        if matches!(
+            tag.and_then(|id| self.pending.get(&id)),
+            Some(Request::ProfilePhoto(_))
+        ) || kind(raw) == "getUserProfilePhotos"
+        {
+            return self.allow_profile_photo_dispatch(raw);
         }
         if matches!(
             tag.and_then(|id| self.pending.get(&id)),
@@ -986,6 +1004,12 @@ impl State {
         self.tick_folder_creation();
         self.tick_group_creation();
         self.tick_member_add();
+        self.tick_profile_photos();
+        self.profile_photo_competing(&cmd);
+        if let Command::ProfilePhotos(c) = cmd {
+            self.profile_photo_command(c);
+            return;
+        }
         self.member_add_competing(&cmd);
         if let Command::MemberAdd(c) = cmd {
             self.member_add_command(c);
@@ -2251,6 +2275,7 @@ impl State {
         self.close_folder_creation_session();
         self.close_group_creation_session();
         self.close_member_add_session();
+        self.close_profile_photos_session();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
         self.finish_sponsored_session();
@@ -2573,6 +2598,7 @@ impl State {
             Request::FolderCreate(op) => self.folder_creation_reply(op, v),
             Request::GroupCreate(op) => self.group_creation_reply(op, v),
             Request::MemberAdd(op) => self.member_add_reply(op, v),
+            Request::ProfilePhoto(op) => self.profile_photo_reply(op, v),
             Request::PollVoters(op) => self.poll_voters_reply(op, v),
             Request::PollCheck(vote) => self.poll_check(vote, v),
             Request::PollSend(vote) => self.poll_vote_reply(vote, v),
@@ -2977,11 +3003,13 @@ impl State {
         }
     }
     pub(super) fn consume(&mut self, v: Value) {
+        self.observe_profile_photo(&v);
         self.observe_member_add(&v);
         self.apply_native_update(v);
         self.tick_folder_creation();
         self.tick_group_creation();
         self.tick_member_add();
+        self.tick_profile_photos();
         self.recheck_poll_voters();
         self.recheck_quote_review();
         self.recheck_contact_card_scope();

@@ -130,7 +130,7 @@ impl Desktop {
             && self.conversation.chat_id == Some(chat)
             && !self.settings.visible()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.forwarding.active()
             && !self.reactions.active()

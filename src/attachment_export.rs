@@ -77,7 +77,7 @@ impl Desktop {
         if !self.workspace_ready()
             || self.settings.visible()
             || self.contacts.export_scope_blocked()
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.contact_management.busy()
             || self.block_user.busy()

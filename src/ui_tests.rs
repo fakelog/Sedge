@@ -48,6 +48,7 @@ fn chat(id: i64, write: bool) -> Chat {
         can_send_reviewed_basic: false,
         can_add_contact: false,
         can_block_user: false,
+        can_view_profile_photos: false,
         member_kind: None,
     }
 }
@@ -12785,3 +12786,9 @@ mod member_add_ui_tests;
 
 #[path = "member_add_visual.rs"]
 mod member_add_visual;
+
+#[path = "profile_photo_ui_tests.rs"]
+mod profile_photo_ui_tests;
+
+#[path = "profile_photo_visual.rs"]
+mod profile_photo_visual;

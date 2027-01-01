@@ -175,6 +175,19 @@ impl Desktop {
             self.open_context_block(target.chat, w, cx);
         }
     }
+    fn profile_photos_from_chat_actions(
+        &mut self,
+        target: Target,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.chat_tools.menu.as_ref(),Some((t,Availability::Ready(_)))if *t==target)
+            && self.discovery.list == target.list
+            && self.conversation.chat_id == Some(target.chat)
+        {
+            self.open_profile_photos(target.chat, w, cx);
+        }
+    }
     fn info_from_chat_actions(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.chat_tools.menu.as_ref(),Some((t,Availability::Ready(_)))if *t==target)
             && self.discovery.list == target.list
@@ -338,12 +351,14 @@ impl Render for Panel {
                 let can_block = view.can_start_block_user(target.chat, cx);
                 let member_kind = view.member_overview_available(target.chat, cx);
                 let info_kind = view.group_info_available(target.chat, cx);
+                let profile_photos = view.profile_gallery_available(target.chat, cx);
                 let last_block = view.block_user.last_for(target.chat);
                 if actions.is_empty()
                     && !add_contact
                     && !can_block
                     && member_kind.is_none()
                     && info_kind.is_none()
+                    && !profile_photos
                     && last_contact.is_none()
                     && last_block.is_none()
                 {
@@ -372,7 +387,21 @@ impl Render for Panel {
                         has_org = true;
                     }
                 }
-                body.when_some(info_kind, |v, kind| {
+                body.when(profile_photos, |v| {
+                    let weak = owner.downgrade();
+                    v.child(
+                        Button::new("open-profile-photos")
+                            .ghost()
+                            .w_full()
+                            .label("Profile photos…")
+                            .on_click(move |_, w, cx| {
+                                let _ = weak.update(cx, |ui, cx| {
+                                    ui.profile_photos_from_chat_actions(target, w, cx)
+                                });
+                            }),
+                    )
+                })
+                .when_some(info_kind, |v, kind| {
                     let weak = owner.downgrade();
                     v.child(
                         Button::new("open-group-info")

@@ -182,7 +182,7 @@ impl State {
     fn video_context_allowed(&self, chat: i64) -> bool {
         self.ready_for_actions()
             && !self.profile_identity_blocked()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && self.view.chat == chat
             && !self.settings.export_scope_blocked()

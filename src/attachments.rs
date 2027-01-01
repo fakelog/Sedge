@@ -471,7 +471,7 @@ impl Desktop {
             && !self.account.signout_pending
             && !self.settings.visible()
             && !self.scoped_history_active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.scoped_chat_busy(chat)
             && !self.forwarding.active()
@@ -1437,7 +1437,7 @@ impl Desktop {
             || w.has_active_sheet(cx)
             || self.settings.visible()
             || self.scoped_history_active()
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.attachments.sticker_picker_active()
             || (!cancel && self.edit_media_scope_busy(t.chat))

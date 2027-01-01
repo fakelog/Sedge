@@ -83,7 +83,7 @@ impl Desktop {
             || self.contact_management.busy()
             || self.contact_cards.active_work()
             || self.block_user.busy()
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.edit_lane_busy()
             || !self.message_tools.edits_pending.is_empty()

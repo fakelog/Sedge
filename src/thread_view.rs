@@ -167,7 +167,7 @@ impl Desktop {
         if !self.workspace_ready()
             || self.settings.visible()
             || self.scoped_history_active()
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.poll_creation.modal_active()
             || self.poll_stop.modal_active()
@@ -204,6 +204,7 @@ impl Desktop {
         self.leave_poll_creation_scope(w, cx);
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
+        self.close_profile_photos(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.leave_poll_stop_scope(w, cx);

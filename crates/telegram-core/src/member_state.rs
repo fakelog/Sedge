@@ -268,6 +268,7 @@ impl State {
         !self.profile_identity_blocked()
             && self.ready_for_actions()
             && !self.group_info_open()
+            && !self.profile_photos_open()
             && !self.read_date_active()
             && !self.bot_action_active()
             && !self.settings_workspace_open()

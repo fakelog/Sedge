@@ -240,7 +240,7 @@ impl Desktop {
                 == Some(false)
             && self.connection.as_deref() == Some("Connected")
             && !self.settings.visible()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.read_date_lookup_active()
             && !self.bot_keyboard.active()

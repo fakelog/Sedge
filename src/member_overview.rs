@@ -57,6 +57,7 @@ impl Desktop {
     fn member_kind(&self, chat: i64, cx: &App) -> Option<K> {
         if self.workspace_ready()
             && !self.settings.visible()
+            && !self.profile_photos.active()
             && !self.group_info.active()
             && !self.read_date_lookup_active()
             && !self.scoped_history_active()

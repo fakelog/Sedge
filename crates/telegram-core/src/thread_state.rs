@@ -502,7 +502,7 @@ impl State {
         let group = self.channel_comment_candidate(source);
         if !self.ready_for_actions()
             || self.contacts_workspace_open()
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || group.is_none()
             || !self

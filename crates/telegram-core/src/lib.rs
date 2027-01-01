@@ -33,6 +33,7 @@ pub mod notification;
 mod pcm;
 pub mod poll_voters;
 pub mod privacy;
+pub mod profile_photos;
 pub mod quote;
 pub mod read_receipts;
 pub mod received_album;
@@ -112,6 +113,7 @@ pub enum Command {
     FolderCreation(folder_creation::Command),
     GroupCreation(group_creation::Command),
     MemberAdd(member_add::Command),
+    ProfilePhotos(profile_photos::Command),
     PollVoters(poll_voters::Command),
     Quote(quote::Command),
     ContactCard(contact_card::Command),
@@ -447,6 +449,7 @@ impl Command {
                 | Self::Contacts(_)
                 | Self::GroupCreation(_)
                 | Self::MemberAdd(_)
+                | Self::ProfilePhotos(_)
                 | Self::Members(
                     members::MemberCommand::Browse { .. } | members::MemberCommand::More { .. }
                 )
@@ -697,6 +700,8 @@ pub struct Chat {
     pub can_add_contact: bool,
     /// Native known, ordinary, accessible private person; never inferred from title.
     pub can_block_user: bool,
+    /// Explicit ordinary private-peer static photo history capability.
+    pub can_view_profile_photos: bool,
     /// Native conversation kind; membership permission is checked on explicit open.
     pub member_kind: Option<members::MemberKind>,
 }
@@ -1024,6 +1029,7 @@ pub enum Event {
     FolderCreation(folder_creation::Event),
     GroupCreation(group_creation::Event),
     MemberAdd(member_add::Event),
+    ProfilePhotos(profile_photos::Event),
     PollVoters(poll_voters::Event),
     Quote(quote::Event),
     ContactCard(contact_card::Event),

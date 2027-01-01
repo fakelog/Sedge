@@ -223,7 +223,7 @@ impl Desktop {
     pub(crate) fn granted(&self, t: Target) -> Option<Grants> {
         if self.scoped_history_active()
             || self.settings.visible()
-            || self.member_overview.active()
+            || self.person_info_active()
             || self.group_info.active()
             || self.poll_creation.modal_active()
             || self.poll_stop.modal_active()

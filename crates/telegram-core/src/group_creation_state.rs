@@ -169,7 +169,7 @@ impl State {
             && self.native_visibility_identity().is_some()
             && !self.search.export_scope_blocked()
             && !self.settings.export_scope_blocked()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.folder_creation.active()
             && !self.read_date_active()

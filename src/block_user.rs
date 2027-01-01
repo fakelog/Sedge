@@ -67,7 +67,7 @@ impl Desktop {
             && !self.forum_view.active()
             && !self.thread_view.active()
             && !self.contacts.export_scope_blocked()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.contact_management.busy()
             && !self.text_delivery.modal_active()

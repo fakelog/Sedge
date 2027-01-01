@@ -112,7 +112,7 @@ impl Desktop {
             && !self.chat_tools.switch_busy()
             && !self.forwarding.active()
             && !self.reactions.active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.contact_management.busy()
             && !self.block_user.busy()

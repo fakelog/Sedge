@@ -177,7 +177,7 @@ impl State {
             && self.access.global_search_scope(chat) == Some((true, false))
             && !self.settings_workspace_open()
             && !self.contacts.export_scope_blocked()
-            && !self.members_open()
+            && !self.person_info_open()
             && !self.group_info_open()
             && !self.contact_management_busy()
             && !self.context_block_busy()

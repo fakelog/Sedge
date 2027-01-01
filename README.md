@@ -135,8 +135,10 @@ restart reconciliation have not been qualified.
   native identity and session information. Name and bio changes use explicit
   before/after review and require correlated TDLib acceptance and a matching
   current profile reading. Profile editing is unavailable while a recording or
-  an explicitly owned attachment transfer remains active. Username, phone and
-  photo editing remain unsupported.
+  an explicitly owned attachment transfer remains active. Simple primary username
+  creation/replacement has its own availability check, review and matching native
+  readback; removal, aliases and collectibles remain unsupported (authenticated
+  acceptance NOT_RUN). Phone and photo editing remain unsupported.
   Another device's session can be revoked explicitly, with a subsequent authoritative session-list check. Privacy
   settings show phone number, last seen/online and profile photo visibility;
   simple policies have reviewed changes, while ordered custom rules are read-only.
@@ -281,7 +283,13 @@ restart reconciliation have not been qualified.
   contact list/user state are required; these reads are not a forced server
   reload. No address-book import. New private basic groups support reviewed
   creation with 1–32 explicitly selected loaded contacts and report partial
-  native results. In a selected basic group, Contacts → Add member reviews
+  native results. In an ordinary available private conversation, Profile photos
+  shows explicit pages of up to 10 history entries (at most 50) with one selected
+  static file opened at a time from the verified private cache or a bounded
+  native download. Personal/public photos are excluded by TDLib; native reads
+  can be cached, and animated playback/editing are not supported. Authenticated
+  history and photo downloading remain NOT_RUN.
+  In a selected basic group, Contacts → Add member reviews
   one loaded saved contact. The native role, invite permission and absence of
   membership are rechecked before a single confirmed addition (zero earlier
   messages requested); successful results require current native group and

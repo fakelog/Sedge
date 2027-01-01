@@ -64,7 +64,7 @@ impl Desktop {
             && !self.forwarding.active()
             && !self.reactions.active()
             && !self.group_info.active()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.read_date_lookup_active()
             && !self.contact_management.busy()
             && !self.block_user.busy()

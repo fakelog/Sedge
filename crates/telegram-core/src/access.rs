@@ -322,7 +322,7 @@ impl Access {
     pub(super) fn callback_fresh_bot(&self, bot: i64, v: &Value) -> bool {
         self.callback_bots.contains(&bot) && v["id"].as_i64() == Some(bot) && Self::callback_bot(v)
     }
-    pub(super) fn read_date_peer(&self, chat: i64) -> Option<i64> {
+    fn ordinary_private_peer(&self, chat: i64) -> Option<i64> {
         let rule = self.chats.get(&chat)?;
         let peer = self.private_user(chat)?;
         (self.known_own_user().is_some_and(|own| own != peer)
@@ -331,6 +331,12 @@ impl Access {
             && !rule.blocked
             && rule.block_list_empty)
             .then_some(peer)
+    }
+    pub(super) fn read_date_peer(&self, chat: i64) -> Option<i64> {
+        self.ordinary_private_peer(chat)
+    }
+    pub(super) fn profile_photo_peer(&self, chat: i64) -> Option<i64> {
+        self.ordinary_private_peer(chat)
     }
     pub(super) fn observe_person_own(&mut self, own: i64) {
         self.person_own = if (1..(1i64 << 53)).contains(&own) {

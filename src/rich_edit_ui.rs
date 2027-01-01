@@ -72,7 +72,7 @@ impl Desktop {
             && !self.settings.visible()
             && self.discovery.search.is_none()
             && self.discovery.location.is_none()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.bot_keyboard.active()
             && !self.bot_keyboard.pending()

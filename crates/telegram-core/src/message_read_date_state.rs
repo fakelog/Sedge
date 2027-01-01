@@ -130,7 +130,7 @@ impl State {
                 .rows
                 .get(&message)
                 .is_some_and(|m| m.chat_id == chat && m.outgoing && !m.channel_post)
-            || self.members_open()
+            || self.person_info_open()
             || self.group_info_open()
             || self.bot_action_active()
             || self.schedule_edit_native_write_pending()

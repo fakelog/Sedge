@@ -118,7 +118,7 @@ impl Desktop {
             && !self.scoped_history_active()
             && !self.scoped_chat_busy_without_reviewed_basic(chat)
             && !self.contacts.export_scope_blocked()
-            && !self.member_overview.active()
+            && !self.person_info_active()
             && !self.group_info.active()
             && !self.contact_management.busy()
             && !self.block_user.busy()

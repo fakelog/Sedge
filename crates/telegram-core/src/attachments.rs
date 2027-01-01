@@ -541,6 +541,11 @@ impl State {
         let Some(tag) = raw["@extra"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
             return !native_media;
         };
+        // Profile photos have a separate exact, bounded native read owner,
+        // not a message attachment/export permission.
+        if matches!(self.pending.get(&tag), Some(Request::ProfilePhoto(_))) {
+            return self.profile_photo_envelope_valid(raw);
+        }
         let Some(Request::MediaTransfer { target, cancel }) = self.pending.get(&tag) else {
             return !native_media;
         };
