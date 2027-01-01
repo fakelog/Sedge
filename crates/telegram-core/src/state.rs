@@ -30,6 +30,8 @@ mod folder_creation_state;
 mod forum_state;
 #[path = "forwarding.rs"]
 mod forwarding;
+#[path = "group_creation_state.rs"]
+mod group_creation_state;
 #[path = "group_info_state.rs"]
 mod group_info_state;
 #[path = "lists.rs"]
@@ -186,6 +188,7 @@ mod contact_card_state;
 mod sponsored_state;
 enum Request {
     FolderCreate(folder_creation_state::Op),
+    GroupCreate(group_creation_state::Op),
     PollVoters(polls::voters::Op),
     ContactCard(u64, contact_card_state::Step),
     StaticLocation(u64, location_state::Step),
@@ -483,6 +486,7 @@ pub(super) struct State {
     pending: HashMap<u64, Request>,
     lists: lists::Lists,
     folder_creation: folder_creation_state::Creating,
+    group_creation: group_creation_state::Creating,
     organization: organization::Organization,
     forum: forum_state::ForumWorkspace,
     scoped_sends: scoped_send::ScopedSends,
@@ -545,6 +549,7 @@ impl State {
             && !self.polls.switch_busy()
             && !self.poll_voters.active()
             && !self.folder_creation.busy()
+            && !self.group_creation.active()
             && !self.organization.switch_busy()
             && !self.video_upload.active_work()
             && !self.album_upload.active_work()
@@ -589,6 +594,7 @@ impl State {
             pending: HashMap::new(),
             lists: Default::default(),
             folder_creation: Default::default(),
+            group_creation: Default::default(),
             organization: Default::default(),
             forum: Default::default(),
             scoped_sends: Default::default(),
@@ -695,6 +701,7 @@ impl State {
                 return None;
             }
             self.tick_folder_creation();
+            self.tick_group_creation();
             self.recheck_members_scope();
             self.recheck_group_info_scope();
             self.recheck_contact_card_scope();
@@ -926,6 +933,13 @@ impl State {
         {
             return self.allow_folder_creation_dispatch(raw);
         }
+        if matches!(
+            tag.and_then(|id| self.pending.get(&id)),
+            Some(Request::GroupCreate(_))
+        ) || kind(raw) == "createNewBasicGroupChat"
+        {
+            return self.allow_group_creation_dispatch(raw);
+        }
         match tag.and_then(|id| self.pending.get(&id)) {
             Some(Request::CacheRemoval(..)) => self.allow_cache_dispatch(raw),
             Some(Request::ContactCard(..) | Request::StaticLocation(..)) => {
@@ -956,11 +970,17 @@ impl State {
         self.tick_contact_cards(now);
         self.tick_location(now);
         self.tick_folder_creation();
+        self.tick_group_creation();
         if let Command::FolderCreation(c) = cmd {
             self.folder_creation_command(c);
             return;
         }
+        if let Command::GroupCreation(c) = cmd {
+            self.group_creation_command(c);
+            return;
+        }
         self.folder_creation_competing(&cmd);
+        self.group_creation_competing(&cmd);
         if let Command::PollVoters(c) = cmd {
             self.poll_voters_command(c);
             return;
@@ -1741,6 +1761,7 @@ impl State {
             Command::MessageReadDate(_) => unreachable!("message read date handled separately"),
             Command::BotKeyboard(_) => unreachable!("bot actions handled separately"),
             Command::FolderCreation(_) => unreachable!("folder creation actor owns command"),
+            Command::GroupCreation(_) => unreachable!("group creation actor owns command"),
             Command::PollVoters(_) => unreachable!("poll voter actor owns this command"),
             Command::StaticLocation(_) => unreachable!("handled separately"),
             Command::CacheRemoval(_) => unreachable!("cache removal handled separately"),
@@ -2208,6 +2229,7 @@ impl State {
     }
     fn clear_closed_session(&mut self) {
         self.close_folder_creation_session();
+        self.close_group_creation_session();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
         self.finish_sponsored_session();
@@ -2528,6 +2550,7 @@ impl State {
             Request::PollStopSend(key) => self.poll_stop_reply(key, v),
             Request::PollStopRefresh { key, target } => self.poll_stop_refresh(key, target, v),
             Request::FolderCreate(op) => self.folder_creation_reply(op, v),
+            Request::GroupCreate(op) => self.group_creation_reply(op, v),
             Request::PollVoters(op) => self.poll_voters_reply(op, v),
             Request::PollCheck(vote) => self.poll_check(vote, v),
             Request::PollSend(vote) => self.poll_vote_reply(vote, v),
@@ -2934,6 +2957,7 @@ impl State {
     pub(super) fn consume(&mut self, v: Value) {
         self.apply_native_update(v);
         self.tick_folder_creation();
+        self.tick_group_creation();
         self.recheck_poll_voters();
         self.recheck_quote_review();
         self.recheck_contact_card_scope();

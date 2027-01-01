@@ -138,6 +138,28 @@ impl State {
                     })
             })
     }
+    /// Only a complete page of the existing unfiltered saved-directory projection.
+    /// The group feature cannot fetch or enumerate additional contacts.
+    pub(super) fn group_contacts_current(&self, g: u64, selected: &[Contact]) -> bool {
+        !selected.is_empty()
+            && self.active_contacts(g)
+            && self.contacts.listing.as_ref().is_some_and(|l| {
+                !l.query
+                    && !l.stale
+                    && !l.waiting_ids
+                    && l.pending.is_empty()
+                    && l.opening.is_none()
+                    && selected.iter().all(|c| {
+                        self.saved_contact_management_allowed(g, c)
+                            && l.ids
+                                .get(..l.cursor)
+                                .is_some_and(|loaded| loaded.contains(&c.user_id))
+                    })
+            })
+    }
+    pub(super) fn group_contact_matches(&self, c: &Contact, v: &Value) -> bool {
+        project(v, self.access.known_own_user()).as_ref() == Some(c) && c.can_remove
+    }
     pub(super) fn contacts_workspace_open(&self) -> bool {
         self.contacts.listing.is_some()
     }

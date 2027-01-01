@@ -2866,3 +2866,6 @@ mod message_search_filter_tests;
 mod date_jump_tests;
 #[path = "folder_creation_tests.rs"]
 mod folder_creation_tests;
+
+#[path = "group_creation_tests.rs"]
+mod group_creation_tests;

@@ -279,7 +279,9 @@ restart reconciliation have not been qualified.
   adding an existing ordinary private-chat user without a phone number or
   phone-sharing exception. A matching native update, acknowledgment and current
   contact list/user state are required; these reads are not a forced server
-  reload. No address-book import. Contact changes and contextual blocking use
+  reload. No address-book import. New private basic groups support reviewed
+  creation with 1–32 explicitly selected loaded contacts and report partial
+  native results. Contact changes and contextual blocking use
   separate reviews, but only one may be pending at a time. Attach → Contact card
   or Static location accepts manually entered values only, with an exact reviewed
   recipient, a separate Send and fresh native permissions. No address-book import,

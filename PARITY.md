@@ -31,7 +31,9 @@ category and top-10 chat statistics (populated-profile native acceptance
 NOT_RUN; no aggregate storage optimization), saved contacts and individually
 reviewed contact addition/removal (native membership change, acknowledgment
 and matching current contact list/user state; not independent server refresh),
-bounded read-only group/member and permitted channel subscriber overview
+reviewed creation of private basic groups from explicitly selected loaded
+contacts, with native roster verification and partial-result reporting
+(authenticated creation NOT_RUN), bounded read-only group/member and permitted channel subscriber overview
 (actual native membership, visibility and roles; no member search, export or
 background enumeration), read-only group/channel profile information and
 individually reviewed title/description changes by verified ordinary-group

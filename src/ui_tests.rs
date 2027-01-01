@@ -12768,9 +12768,14 @@ mod folder_creation_ui_tests;
 #[path = "folder_creation_visual.rs"]
 mod folder_creation_visual;
 
+#[path = "group_creation_ui_tests.rs"]
+mod group_creation_ui_tests;
 #[cfg(all(unix, feature = "native-video"))]
 #[path = "m4a_ui_tests.rs"]
 mod m4a_ui_tests;
 #[cfg(all(unix, feature = "native-video"))]
 #[path = "m4a_visual.rs"]
 mod m4a_visual;
+
+#[path = "group_creation_visual.rs"]
+mod group_creation_visual;

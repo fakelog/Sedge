@@ -347,6 +347,7 @@ impl Desktop {
                 view.leave_quote(w, cx);
                 view.leave_poll_voters(w, cx);
                 view.leave_folder_creation(w, cx);
+                view.leave_group_creation(cx);
                 view.dismiss_hidden_animation(w, cx);
                 view.close_bot_callback(w, cx);
                 view.interrupt_content_open();
@@ -376,6 +377,7 @@ impl Desktop {
                 view.leave_quote(w, cx);
                 view.leave_poll_voters(w, cx);
                 view.leave_folder_creation(w, cx);
+                view.leave_group_creation(cx);
                 view.dismiss_hidden_animation(w, cx);
                 view.close_bot_callback(w, cx);
                 view.interrupt_content_open();
@@ -482,6 +484,15 @@ impl Desktop {
         self.session_epoch
     }
     pub(crate) fn command(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        if self.group_creation_modal_active()
+            && command.requires_chat_scope()
+            && !matches!(
+                &command,
+                Command::Typing(_) | Command::ReadReceipts(_) | Command::ContentOpen(_)
+            )
+        {
+            return false;
+        }
         if self.folder_ui.modal_active()
             && command.requires_chat_scope()
             && !matches!(
@@ -1935,6 +1946,7 @@ impl Desktop {
                 cx,
             ),
             Event::FolderCreation(e) => self.receive_folder_creation(e, w, cx),
+            Event::GroupCreation(e) => self.receive_group_creation(e, w, cx),
             Event::PollVoters(e) => self.receive_poll_voters(e, w, cx),
             Event::PollVoteResult {
                 chat_id,
@@ -2241,6 +2253,7 @@ impl Desktop {
         self.reconcile_poll_stop(w, cx);
         self.reconcile_poll_voters(w, cx);
         self.reconcile_folder_creation(w, cx);
+        self.reconcile_group_creation(w, cx);
         self.reconcile_text_delivery(w, cx);
         self.reconcile_audio(w, cx);
         self.reconcile_content_open(w, cx);

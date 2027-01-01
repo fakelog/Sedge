@@ -143,6 +143,7 @@ fn verified(s: &Specification, v: &Value) -> bool {
 impl State {
     fn folder_scope(&self, list: ChatList) -> bool {
         self.ready_for_actions()
+            && !self.group_creation.active()
             && self.native_visibility_identity().is_some()
             && self.lists.folder_creation_stamp(list).is_some()
             && !self.search.export_scope_blocked()
