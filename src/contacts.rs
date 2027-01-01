@@ -2,6 +2,8 @@
 use crate::desktop::Desktop;
 #[path = "group_creation_ui.rs"]
 mod group_creation_ui;
+#[path = "member_add_ui.rs"]
+mod member_add_ui;
 use gpui_kit::{
     component::{
         avatar::Avatar,
@@ -25,6 +27,7 @@ pub(crate) struct Contacts {
     sequence: u64,
     picker: Option<Picker>,
     group: group_creation_ui::GroupUi,
+    add: member_add_ui::MemberAddUi,
 }
 impl Contacts {
     pub(crate) fn export_scope_blocked(&self) -> bool {
@@ -277,7 +280,7 @@ impl Desktop {
     }
     pub(crate) fn saved_removal_available(&self, g: u64, contact: &Contact, cx: &App) -> bool {
         !self.block_user.busy()
-            && !self.contacts.group.visible()
+            && !self.contact_group_modal_active()
             && self.contacts.picker.as_ref().is_some_and(|p| {
                 p.generation == g
                     && p.manage
@@ -288,7 +291,9 @@ impl Desktop {
             })
     }
     fn toggle_contact_management_mode(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if self.contact_management.busy() || self.block_user.busy() || self.contacts.group.visible()
+        if self.contact_management.busy()
+            || self.block_user.busy()
+            || self.contact_group_modal_active()
         {
             return;
         }
@@ -339,7 +344,7 @@ impl Desktop {
     }
     fn contact_dismissed(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.contacts.picker.as_ref().is_some_and(|p| p.id == id) {
-            self.leave_group_creation(cx);
+            self.leave_contact_group_workflow(cx);
             let p = self.contacts.picker.take().unwrap();
             let _ = self.command(
                 Command::Contacts(C::Dismiss {
@@ -356,7 +361,7 @@ impl Desktop {
         cx: &mut Context<Self>,
         dismiss: bool,
     ) {
-        self.leave_group_creation(cx);
+        self.leave_contact_group_workflow(cx);
         self.leave_saved_contact_management_scope(w, cx);
         if let Some(p) = self.contacts.picker.take() {
             if dismiss {
@@ -374,7 +379,7 @@ impl Desktop {
         }
     }
     fn edit_contact_query(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if self.contact_management.busy() || self.contacts.group.visible() {
+        if self.contact_management.busy() || self.contact_group_modal_active() {
             return;
         }
 
@@ -402,7 +407,7 @@ impl Desktop {
         cx.notify()
     }
     fn submit_contact_query(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if self.contact_management.busy() || self.contacts.group.visible() {
+        if self.contact_management.busy() || self.contact_group_modal_active() {
             return;
         }
 
@@ -446,7 +451,7 @@ impl Desktop {
         cx.notify()
     }
     fn more_contacts(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.contact_management.busy() || self.contacts.group.visible() {
+        if self.contact_management.busy() || self.contact_group_modal_active() {
             return;
         }
 
@@ -467,7 +472,7 @@ impl Desktop {
         cx.notify()
     }
     fn pick_contact(&mut self, id: u64, contact: Contact, cx: &mut Context<Self>) {
-        if self.contact_management.busy() || self.contacts.group.visible() {
+        if self.contact_management.busy() || self.contact_group_modal_active() {
             return;
         }
 
@@ -578,11 +583,16 @@ impl Render for ContactPanel {
         let Some(p) = app.contacts.picker.as_ref().filter(|p| p.id == self.serial) else {
             return div().into_any_element();
         };
+        if let Some(form) = self.render_member_add(app, w, cx) {
+            return form;
+        }
         if let Some(form) = self.render_group_creation(app, w, cx) {
             return form;
         }
         let group_owner = self.owner.clone();
         let group_available = app.can_offer_group_creation(cx);
+        let add_available = app.can_offer_member_add(cx);
+        let add_owner = self.owner.clone();
         let id = p.id;
         let w1 = self.owner.clone();
         let w2 = self.owner.clone();
@@ -692,18 +702,35 @@ impl Render for ContactPanel {
             .when(!empty && !p.editing, |d| {
                 d.child(div().h(px(height)).child(List::new(&p.rows).size_full()))
             })
-            .when(group_available, |d| {
+            .when(group_available || add_available, |d| {
                 d.child(
-                    h_flex().justify_end().child(
-                        Button::new("new-private-group")
-                            .small()
-                            .outline()
-                            .label("New group…")
-                            .on_click(move |_, w, cx| {
-                                let _ = group_owner
-                                    .update(cx, |app, cx| app.open_group_creation(w, cx));
-                            }),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .when(group_available, |row| {
+                            row.child(
+                                Button::new("new-private-group")
+                                    .small()
+                                    .outline()
+                                    .label("New group…")
+                                    .on_click(move |_, w, cx| {
+                                        let _ = group_owner
+                                            .update(cx, |app, cx| app.open_group_creation(w, cx));
+                                    }),
+                            )
+                        })
+                        .when(add_available, |row| {
+                            row.child(
+                                Button::new("add-group-member")
+                                    .small()
+                                    .outline()
+                                    .label("Add member…")
+                                    .on_click(move |_, w, cx| {
+                                        let _ = add_owner
+                                            .update(cx, |app, cx| app.open_member_add(w, cx));
+                                    }),
+                            )
+                        }),
                 )
             })
             .when(p.more, |d| {

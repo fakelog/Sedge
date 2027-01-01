@@ -86,13 +86,13 @@ impl Form {
     }
 }
 impl Desktop {
-    pub(crate) fn group_creation_modal_active(&self) -> bool {
-        self.contacts.group.visible()
+    pub(crate) fn contact_group_modal_active(&self) -> bool {
+        self.contacts.group.visible() || self.contacts.add.visible()
     }
-    pub(crate) fn group_creation_busy(&self) -> bool {
-        self.contacts.group.busy()
+    pub(crate) fn contact_group_busy(&self) -> bool {
+        self.contacts.group.busy() || self.contacts.add.busy()
     }
-    fn group_creation_ui_scope(&self, cx: &App) -> bool {
+    pub(super) fn contact_group_ui_scope(&self, cx: &App) -> bool {
         self.workspace_ready()
             && !self.settings.visible()
             && !self.scoped_history_active()
@@ -137,8 +137,9 @@ impl Desktop {
     }
     pub(super) fn can_offer_group_creation(&self, cx: &App) -> bool {
         !self.contacts.group.busy()
+            && !self.contacts.add.busy()
             && !self.contacts.group.unknown
-            && self.group_creation_ui_scope(cx)
+            && self.contact_group_ui_scope(cx)
     }
     fn group_foreground(&self, g: u64, w: &mut Window, cx: &mut App) -> bool {
         self.contacts.group.flow.as_ref().is_some_and(|f| {
@@ -150,7 +151,7 @@ impl Desktop {
                             .iter()
                             .all(|c| p.rows.read(cx).delegate().rows.contains(c))
                 })
-                && self.group_creation_ui_scope(cx)
+                && self.contact_group_ui_scope(cx)
         }) && w.is_window_active()
             && w.visibility().is_visible()
             && w.has_active_dialog(cx)
@@ -208,7 +209,8 @@ impl Desktop {
         });
         cx.notify();
     }
-    pub(crate) fn leave_group_creation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_contact_group_workflow(&mut self, cx: &mut Context<Self>) {
+        self.leave_member_add(cx);
         if let Some(f) = self.contacts.group.flow.take() {
             if f.permit.active() {
                 f.permit.revoke();
@@ -222,11 +224,16 @@ impl Desktop {
             cx.notify();
         }
     }
-    pub(crate) fn reconcile_group_creation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reconcile_contact_group_workflow(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reconcile_member_add(w, cx);
         if self.contacts.group.flow.as_ref().is_some_and(|f| {
             !matches!(f.phase, Phase::Done(_)) && !self.group_foreground(f.generation, w, cx)
         }) {
-            self.leave_group_creation(cx);
+            self.leave_contact_group_workflow(cx);
         }
     }
     pub(crate) fn receive_group_creation(
@@ -491,7 +498,7 @@ impl ContactPanel {
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Name: 1–128 characters, no leading, trailing or repeated spaces. Choose only from already loaded saved people. Telegram will try to add the selected contacts; no invitations or links are sent separately."))
                     .child(div().text_sm().font_semibold().child(format!("Selected {} of {}",form.selected.len(),form.grant.chosen_limit)))
                     .child(list).child(h_flex().gap_2().justify_end()
-                        .child(Button::new("group-edit-cancel").ghost().label("Cancel").on_click(move|_,_,cx|{let _=cancel.update(cx,|app,cx|app.leave_group_creation(cx));}))
+                        .child(Button::new("group-edit-cancel").ghost().label("Cancel").on_click(move|_,_,cx|{let _=cancel.update(cx,|app,cx|app.leave_contact_group_workflow(cx));}))
                         .child(Button::new("review-group").primary().label("Review group")
                        .disabled(form.draft(cx).is_none()).on_click(move|_,w,cx|{let _=owner.update(cx,|app,cx|app.review_group(g,w,cx));})))
             }
@@ -519,8 +526,8 @@ impl ContactPanel {
                                 .small()
                                 .label("Back to contacts")
                                 .on_click(move |_, _, cx| {
-                                    let _ =
-                                        close.update(cx, |app, cx| app.leave_group_creation(cx));
+                                    let _ = close
+                                        .update(cx, |app, cx| app.leave_contact_group_workflow(cx));
                                 }),
                         ),
                     )

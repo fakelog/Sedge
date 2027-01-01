@@ -281,7 +281,13 @@ restart reconciliation have not been qualified.
   contact list/user state are required; these reads are not a forced server
   reload. No address-book import. New private basic groups support reviewed
   creation with 1–32 explicitly selected loaded contacts and report partial
-  native results. Contact changes and contextual blocking use
+  native results. In a selected basic group, Contacts → Add member reviews
+  one loaded saved contact. The native role, invite permission and absence of
+  membership are rechecked before a single confirmed addition (zero earlier
+  messages requested); successful results require current native group and
+  ordinary membership readback. Failed and unverified results are distinct;
+  there is no automatic invitation or retry. Native reads are not forced
+  server reloads. Contact changes and contextual blocking use
   separate reviews, but only one may be pending at a time. Attach → Contact card
   or Static location accepts manually entered values only, with an exact reviewed
   recipient, a separate Send and fresh native permissions. No address-book import,

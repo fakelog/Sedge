@@ -74,7 +74,7 @@ impl Desktop {
             || self.quote_ui.busy()
             || self.poll_voters_ui.active()
             || self.folder_ui.busy()
-            || self.group_creation_busy()
+            || self.contact_group_busy()
             || self.text_delivery.switch_busy()
             || self.chat_tools.switch_busy()
             || self.settings.switch_busy()

@@ -33,7 +33,10 @@ reviewed contact addition/removal (native membership change, acknowledgment
 and matching current contact list/user state; not independent server refresh),
 reviewed creation of private basic groups from explicitly selected loaded
 contacts, with native roster verification and partial-result reporting
-(authenticated creation NOT_RUN), bounded read-only group/member and permitted channel subscriber overview
+(authenticated creation NOT_RUN), individually reviewed addition of one saved contact to an existing
+private basic group (native permission and matching membership readback; no
+forwarded history, automatic retry or independent server refresh; authenticated
+addition NOT_RUN), bounded read-only group/member and permitted channel subscriber overview
 (actual native membership, visibility and roles; no member search, export or
 background enumeration), read-only group/channel profile information and
 individually reviewed title/description changes by verified ordinary-group

@@ -27,6 +27,7 @@ pub mod forum;
 pub mod group_creation;
 pub mod location;
 pub mod media;
+pub mod member_add;
 pub mod notification;
 #[cfg(target_os = "linux")]
 mod pcm;
@@ -110,6 +111,7 @@ pub struct Backend {
 pub enum Command {
     FolderCreation(folder_creation::Command),
     GroupCreation(group_creation::Command),
+    MemberAdd(member_add::Command),
     PollVoters(poll_voters::Command),
     Quote(quote::Command),
     ContactCard(contact_card::Command),
@@ -444,6 +446,7 @@ impl Command {
                 | Self::Settings(_)
                 | Self::Contacts(_)
                 | Self::GroupCreation(_)
+                | Self::MemberAdd(_)
                 | Self::Members(
                     members::MemberCommand::Browse { .. } | members::MemberCommand::More { .. }
                 )
@@ -1020,6 +1023,7 @@ pub fn inspect_session_storage_for_dc(
 pub enum Event {
     FolderCreation(folder_creation::Event),
     GroupCreation(group_creation::Event),
+    MemberAdd(member_add::Event),
     PollVoters(poll_voters::Event),
     Quote(quote::Event),
     ContactCard(contact_card::Event),

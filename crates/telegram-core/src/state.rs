@@ -38,6 +38,8 @@ mod group_info_state;
 mod lists;
 #[path = "location_state.rs"]
 mod location_state;
+#[path = "member_add_state.rs"]
+mod member_add_state;
 #[path = "member_state.rs"]
 mod member_state;
 #[path = "message_read_date_state.rs"]
@@ -189,6 +191,7 @@ mod sponsored_state;
 enum Request {
     FolderCreate(folder_creation_state::Op),
     GroupCreate(group_creation_state::Op),
+    MemberAdd(member_add_state::Op),
     PollVoters(polls::voters::Op),
     ContactCard(u64, contact_card_state::Step),
     StaticLocation(u64, location_state::Step),
@@ -487,6 +490,7 @@ pub(super) struct State {
     lists: lists::Lists,
     folder_creation: folder_creation_state::Creating,
     group_creation: group_creation_state::Creating,
+    member_add: member_add_state::MemberAdding,
     organization: organization::Organization,
     forum: forum_state::ForumWorkspace,
     scoped_sends: scoped_send::ScopedSends,
@@ -550,6 +554,7 @@ impl State {
             && !self.poll_voters.active()
             && !self.folder_creation.busy()
             && !self.group_creation.active()
+            && !self.member_add.active()
             && !self.organization.switch_busy()
             && !self.video_upload.active_work()
             && !self.album_upload.active_work()
@@ -595,6 +600,7 @@ impl State {
             lists: Default::default(),
             folder_creation: Default::default(),
             group_creation: Default::default(),
+            member_add: Default::default(),
             organization: Default::default(),
             forum: Default::default(),
             scoped_sends: Default::default(),
@@ -702,6 +708,7 @@ impl State {
             }
             self.tick_folder_creation();
             self.tick_group_creation();
+            self.tick_member_add();
             self.recheck_members_scope();
             self.recheck_group_info_scope();
             self.recheck_contact_card_scope();
@@ -935,6 +942,13 @@ impl State {
         }
         if matches!(
             tag.and_then(|id| self.pending.get(&id)),
+            Some(Request::MemberAdd(_))
+        ) || kind(raw) == "addChatMember"
+        {
+            return self.allow_member_add_dispatch(raw);
+        }
+        if matches!(
+            tag.and_then(|id| self.pending.get(&id)),
             Some(Request::GroupCreate(_))
         ) || kind(raw) == "createNewBasicGroupChat"
         {
@@ -971,6 +985,12 @@ impl State {
         self.tick_location(now);
         self.tick_folder_creation();
         self.tick_group_creation();
+        self.tick_member_add();
+        self.member_add_competing(&cmd);
+        if let Command::MemberAdd(c) = cmd {
+            self.member_add_command(c);
+            return;
+        }
         if let Command::FolderCreation(c) = cmd {
             self.folder_creation_command(c);
             return;
@@ -2230,6 +2250,7 @@ impl State {
     fn clear_closed_session(&mut self) {
         self.close_folder_creation_session();
         self.close_group_creation_session();
+        self.close_member_add_session();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
         self.finish_sponsored_session();
@@ -2551,6 +2572,7 @@ impl State {
             Request::PollStopRefresh { key, target } => self.poll_stop_refresh(key, target, v),
             Request::FolderCreate(op) => self.folder_creation_reply(op, v),
             Request::GroupCreate(op) => self.group_creation_reply(op, v),
+            Request::MemberAdd(op) => self.member_add_reply(op, v),
             Request::PollVoters(op) => self.poll_voters_reply(op, v),
             Request::PollCheck(vote) => self.poll_check(vote, v),
             Request::PollSend(vote) => self.poll_vote_reply(vote, v),
@@ -2955,9 +2977,11 @@ impl State {
         }
     }
     pub(super) fn consume(&mut self, v: Value) {
+        self.observe_member_add(&v);
         self.apply_native_update(v);
         self.tick_folder_creation();
         self.tick_group_creation();
+        self.tick_member_add();
         self.recheck_poll_voters();
         self.recheck_quote_review();
         self.recheck_contact_card_scope();

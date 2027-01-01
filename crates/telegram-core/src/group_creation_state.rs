@@ -164,7 +164,7 @@ fn roster_verified(f: &Flow, v: &Value) -> bool {
     actual == expected
 }
 impl State {
-    fn group_creation_scope(&self) -> bool {
+    pub(super) fn contact_group_scope(&self) -> bool {
         self.ready_for_actions()
             && self.native_visibility_identity().is_some()
             && !self.search.export_scope_blocked()
@@ -196,7 +196,8 @@ impl State {
     }
     fn group_creation_current(&self, f: &Flow) -> bool {
         f.permit.current(f.generation)
-            && self.group_creation_scope()
+            && self.contact_group_scope()
+            && !self.member_add.active()
             && self.native_visibility_identity() == Some(f.owner)
             && self.group_contacts_current(
                 f.directory,
@@ -315,7 +316,8 @@ impl State {
                     || generation <= self.group_creation.latest
                     || self.group_creation.busy()
                     || !permit.current(generation)
-                    || !self.group_creation_scope()
+                    || !self.contact_group_scope()
+                    || self.member_add.active()
                     || visible.is_empty()
                     || visible.len() > gc::MAX_CANDIDATES
                     || visible

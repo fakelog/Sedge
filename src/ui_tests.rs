@@ -12779,3 +12779,9 @@ mod m4a_visual;
 
 #[path = "group_creation_visual.rs"]
 mod group_creation_visual;
+
+#[path = "member_add_ui_tests.rs"]
+mod member_add_ui_tests;
+
+#[path = "member_add_visual.rs"]
+mod member_add_visual;
