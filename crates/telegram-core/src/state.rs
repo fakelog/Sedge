@@ -12,6 +12,8 @@ mod attachments;
 mod bot_keyboard_state;
 #[path = "cache_removal_state.rs"]
 mod cache_removal_state;
+#[path = "cloud_draft_state.rs"]
+mod cloud_draft_state;
 #[path = "contact_management.rs"]
 mod contact_management;
 #[path = "contacts.rs"]
@@ -195,6 +197,7 @@ enum Request {
     GroupCreate(group_creation_state::Op),
     MemberAdd(member_add_state::Op),
     ProfilePhoto(profile_photo_state::Op),
+    CloudDraft(cloud_draft_state::Op),
     PollVoters(polls::voters::Op),
     ContactCard(u64, contact_card_state::Step),
     StaticLocation(u64, location_state::Step),
@@ -468,6 +471,7 @@ pub(super) struct State {
     options: Options,
     database_key: crate::storage::DatabaseKey,
     drafts: draft_session::DraftSession,
+    cloud_draft: cloud_draft_state::CloudDraft,
     account: account::Account,
     contacts: contacts::Directory,
     members: member_state::Members,
@@ -561,6 +565,7 @@ impl State {
             && !self.group_creation.active()
             && !self.member_add.active()
             && !self.profile_photos.busy()
+            && !self.cloud_draft.active()
             && !self.organization.switch_busy()
             && !self.video_upload.active_work()
             && !self.album_upload.active_work()
@@ -580,6 +585,7 @@ impl State {
             options,
             database_key,
             drafts: Default::default(),
+            cloud_draft: Default::default(),
             account: Default::default(),
             contacts: Default::default(),
             members: Default::default(),
@@ -713,6 +719,7 @@ impl State {
                 }
                 return None;
             }
+            self.recheck_cloud_draft();
             self.tick_folder_creation();
             self.tick_group_creation();
             self.tick_member_add();
@@ -744,6 +751,7 @@ impl State {
                 && self.allow_native_profile_dispatch(&request, now)
                 && self.allow_native_read_date_privacy_dispatch(&request, now)
                 && self.allow_native_archive_dispatch(&request, now)
+                && self.allow_cloud_draft_dispatch(&request)
                 && self.allow_native_date_jump_dispatch(&request)
                 && self.allow_native_chat_message_search_dispatch(&request)
                 && self.allow_native_global_search_dispatch(&request)
@@ -850,6 +858,7 @@ impl State {
         if self.auth != AuthStage::Ready || self.account.signing_out() || i == 0 {
             return;
         }
+        self.close_cloud_draft(None);
         self.stop_typing();
         self.events
             .push_back(Event::Typing(crate::typing::Event::Clear));
@@ -1011,6 +1020,18 @@ impl State {
         self.tick_member_add();
         self.tick_profile_photos();
         self.tick_chat_notifications();
+        self.recheck_cloud_draft();
+        if let Command::CloudDraft(c) = cmd {
+            self.cloud_draft_command(c);
+            return;
+        }
+        // Explicit scope/work changes revoke a native draft review. Passive
+        // normal typing/receipt suspension is not a competing user action.
+        if self.cloud_draft.active() && cmd.invalidates_media_export() {
+            self.close_cloud_draft(Some(
+                "The current conversation action changed. Reopen the draft.",
+            ));
+        }
         self.profile_photo_competing(&cmd);
         if let Command::ProfilePhotos(c) = cmd {
             self.profile_photo_command(c);
@@ -2244,6 +2265,7 @@ impl State {
                 self.cancel_global_search();
                 self.cancel_peer_ads();
                 self.reset_read_receipts(self.auth == AuthStage::Ready);
+                self.close_cloud_draft(None);
                 self.close_read_date();
                 self.close_bot_action();
                 self.close_members_scope();
@@ -2288,6 +2310,7 @@ impl State {
         self.close_group_creation_session();
         self.close_member_add_session();
         self.close_profile_photos_session();
+        self.close_cloud_draft(None);
         self.close_chat_notifications();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
@@ -2614,6 +2637,7 @@ impl State {
             Request::GroupCreate(op) => self.group_creation_reply(op, v),
             Request::MemberAdd(op) => self.member_add_reply(op, v),
             Request::ProfilePhoto(op) => self.profile_photo_reply(op, v),
+            Request::CloudDraft(op) => self.cloud_draft_reply(op, v),
             Request::PollVoters(op) => self.poll_voters_reply(op, v),
             Request::PollCheck(vote) => self.poll_check(vote, v),
             Request::PollSend(vote) => self.poll_vote_reply(vote, v),
@@ -3022,6 +3046,7 @@ impl State {
         self.observe_profile_photo(&v);
         self.observe_member_add(&v);
         self.apply_native_update(v);
+        self.recheck_cloud_draft();
         self.tick_folder_creation();
         self.tick_group_creation();
         self.tick_member_add();
@@ -3070,6 +3095,7 @@ impl State {
             return;
         }
         crate::native_nullable::canonicalize(&mut v);
+        self.observe_cloud_draft(&v);
         self.observe_text_edit_update(&v);
         self.observe_self_profile_update(&v);
         self.note_recipient_update(&v);

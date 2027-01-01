@@ -29,6 +29,7 @@ pub(crate) struct Desktop {
     pub settings: crate::settings_workspace::Settings,
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) private_drafts: crate::private_drafts::PrivateDrafts,
+    pub(crate) cloud_draft: crate::cloud_draft_ui::CloudDraftUi,
     pub(crate) typing: crate::typing::Typing,
     pub(crate) read_receipts: crate::read_receipts::ReadReceipts,
     pub contacts: crate::contacts::Contacts,
@@ -289,6 +290,7 @@ impl Desktop {
         subscriptions.push(cx.observe_window_activation(window, |this, w, cx| {
             this.reconcile_notifications(w);
             this.reconcile_contact_card(w, cx);
+            this.reconcile_cloud_draft(w, cx);
             this.reconcile_location(w, cx);
             this.cancel_inactive_capture(w, cx);
             this.reconcile_typing(w, cx);
@@ -340,6 +342,7 @@ impl Desktop {
         }));
         subscriptions.push(cx.observe_window_visibility(window, |view, _, w, cx| {
             view.reconcile_contact_card(w, cx);
+            view.reconcile_cloud_draft(w, cx);
             view.reconcile_location(w, cx);
             view.reconcile_notifications(w);
             if !w.visibility().is_visible() {
@@ -431,6 +434,7 @@ impl Desktop {
             settings: Default::default(),
             notifications: Default::default(),
             private_drafts: Default::default(),
+            cloud_draft: Default::default(),
             typing: Default::default(),
             read_receipts: Default::default(),
             forwarding: Forwarding::default(),
@@ -696,6 +700,12 @@ impl Desktop {
         {
             self.bot_keyboard.revoke();
         }
+        if self.cloud_draft.active()
+            && command.requires_chat_scope()
+            && !matches!(&command, Command::CloudDraft(_))
+        {
+            return false;
+        }
         if self.person_info_active()
             && (command.requires_chat_scope()
                 || matches!(&command, Command::Thread(_) | Command::Forum(_)))
@@ -955,6 +965,7 @@ impl Desktop {
         self.reset_contact_management(w, cx);
         self.reset_context_block(w, cx);
         self.close_profile_photos(w, cx);
+        self.close_cloud_draft(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.private_drafts = Default::default();
@@ -1174,6 +1185,7 @@ impl Desktop {
         self.leave_private_contact_management_scope(w, cx);
         self.leave_context_block_scope(w, cx);
         self.close_profile_photos(w, cx);
+        self.close_cloud_draft(w, cx);
         self.close_member_overview(w, cx);
         self.close_group_info(w, cx);
         self.leave_poll_stop_scope(w, cx);
@@ -1500,6 +1512,7 @@ impl Desktop {
             Event::ReadReceipts(event) => self.receive_read_receipts(event, cx),
             Event::ContentOpen(event) => self.receive_content_open(event),
             Event::PrivateDrafts(event) => self.receive_private_drafts(event, cx),
+            Event::CloudDraft(event) => self.receive_cloud_draft(event, w, cx),
             Event::Auth(stage) => {
                 if stage != AuthStage::Ready {
                     self.invalidate_cache_ui();
@@ -2255,6 +2268,7 @@ impl Desktop {
         self.reconcile_read_date_ui(w, cx);
         self.reconcile_bot_callback(w, cx);
         self.reconcile_profile_photos(w, cx);
+        self.reconcile_cloud_draft(w, cx);
         self.reconcile_photo(w, cx);
         self.reconcile_export(w, cx);
         self.reconcile_location(w, cx);

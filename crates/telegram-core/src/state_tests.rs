@@ -2924,3 +2924,6 @@ mod profile_photo_tests;
 
 #[path = "chat_notification_tests.rs"]
 mod chat_notification_tests;
+
+#[path = "cloud_draft_tests.rs"]
+mod cloud_draft_tests;

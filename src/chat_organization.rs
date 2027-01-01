@@ -184,6 +184,19 @@ impl Desktop {
             self.open_context_block(target.chat, w, cx);
         }
     }
+    fn cloud_draft_from_chat_actions(
+        &mut self,
+        target: Target,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.chat_tools.menu.as_ref(),Some((t,Availability::Ready(_)))if *t==target)
+            && self.discovery.list == target.list
+            && self.conversation.chat_id == Some(target.chat)
+        {
+            self.open_cloud_draft(target.chat, w, cx);
+        }
+    }
     fn profile_photos_from_chat_actions(
         &mut self,
         target: Target,
@@ -444,6 +457,7 @@ impl Render for Panel {
                 let member_kind = view.member_overview_available(target.chat, cx);
                 let info_kind = view.group_info_available(target.chat, cx);
                 let profile_photos = view.profile_gallery_available(target.chat, cx);
+                let cloud_draft = view.cloud_draft_available(target.chat, cx);
                 let last_block = view.block_user.last_for(target.chat);
                 if actions.is_empty()
                     && !add_contact
@@ -451,6 +465,7 @@ impl Render for Panel {
                     && member_kind.is_none()
                     && info_kind.is_none()
                     && !profile_photos
+                    && !cloud_draft
                     && last_contact.is_none()
                     && last_block.is_none()
                 {
@@ -504,6 +519,20 @@ impl Render for Panel {
                 let controls = v_flex()
                     .gap_3()
                     .min_w_0()
+                    .when(cloud_draft, |v| {
+                        let weak = owner.downgrade();
+                        v.child(
+                            Button::new("view-cloud-draft")
+                                .ghost()
+                                .w_full()
+                                .label("Cloud draft…")
+                                .on_click(move |_, w, cx| {
+                                    let _ = weak.update(cx, |ui, cx| {
+                                        ui.cloud_draft_from_chat_actions(target, w, cx)
+                                    });
+                                }),
+                        )
+                    })
                     .when(profile_photos, |v| {
                         let weak = owner.downgrade();
                         v.child(

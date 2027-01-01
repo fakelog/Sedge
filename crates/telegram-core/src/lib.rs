@@ -20,6 +20,7 @@ mod native_nullable;
 pub use formatting::{TextFormatting, TextKind, TextSpan, validate_draft};
 pub mod album_upload;
 pub mod audio;
+pub mod cloud_draft;
 mod draft_storage;
 pub mod drafts;
 pub mod folder_creation;
@@ -126,6 +127,7 @@ pub enum Command {
     VideoUpload(video_upload::Command),
     Voice(voice::Intent),
     PrivateDrafts(drafts::DraftCommand),
+    CloudDraft(cloud_draft::Command),
     Typing(typing::Command),
     ReadReceipts(read_receipts::Command),
     MessageReadDate(message_read_date::Command),
@@ -507,6 +509,9 @@ impl Command {
                 | Self::ConfirmScheduledRemoval { .. }
                 | Self::RequestPollStop { .. }
                 | Self::ConfirmPollStop { .. }
+                | Self::CloudDraft(
+                    cloud_draft::Command::Review { .. } | cloud_draft::Command::Copy { .. }
+                )
                 | Self::InspectChatOrganization { .. }
                 | Self::ChangeChatOrganization { .. }
                 | Self::SignOut
@@ -563,6 +568,9 @@ impl Command {
                     group_info::Command::Browse { .. }
                         | group_info::Command::Review { .. }
                         | group_info::Command::Confirm { .. }
+                )
+                | Self::CloudDraft(
+                    cloud_draft::Command::Review { .. } | cloud_draft::Command::Copy { .. }
                 )
                 | Self::InspectChatOrganization { .. }
                 | Self::ChangeChatOrganization { .. }
@@ -1126,6 +1134,7 @@ pub enum Event {
 
     Voice(voice::Update),
     PrivateDrafts(drafts::DraftEvent),
+    CloudDraft(cloud_draft::Event),
     PollStopReady {
         chat_id: i64,
         message_id: i64,

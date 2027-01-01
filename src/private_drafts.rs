@@ -48,6 +48,19 @@ impl PrivateDrafts {
     pub(crate) fn switch_busy(&self) -> bool {
         self.pending || !self.discarding.is_empty()
     }
+    /// A cloud copy must not supersede an older device-retained draft or an
+    /// unsettled local write, even if the visible editor happens to be empty.
+    pub(crate) fn permits_cloud_copy(&self, chat: i64) -> bool {
+        let key = chat_key(chat);
+        self.initialized
+            && self.ready
+            && !self.pending
+            && !self.restored.contains_key(&key)
+            && !self.discarding.contains_key(&key)
+            && !self.queued.contains_key(&key)
+            && !self.errors.contains_key(&key)
+            && !self.owned.get(&key).is_some_and(|o| o.present)
+    }
 
     fn drop_capture(&mut self) {
         self.queued.clear();
@@ -261,7 +274,7 @@ impl Desktop {
                 .mark_restored(key, self.forum_view.draft_revision(key));
         }
     }
-    fn draft_context_clear(&self) -> bool {
+    pub(crate) fn draft_context_clear(&self) -> bool {
         self.workspace_ready()
             && !self.settings.visible()
             && !self.poll_creation.modal_active()

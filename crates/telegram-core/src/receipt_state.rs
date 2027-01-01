@@ -142,6 +142,12 @@ impl State {
         self.read_receipts.opened == Some((chat, self.view.generation))
     }
     pub(super) fn content_native_context(&self) -> Option<(i64, u64, i64)> {
+        self.native_ordinary_context(false)
+    }
+    pub(super) fn cloud_native_context(&self) -> Option<(i64, u64, i64)> {
+        self.native_ordinary_context(true)
+    }
+    fn native_ordinary_context(&self, allow_saved: bool) -> Option<(i64, u64, i64)> {
         let r = &self.read_receipts;
         let owner = self.native_visibility_identity()?;
         let chat = self.view.chat;
@@ -149,7 +155,12 @@ impl State {
             && r.opened == Some((chat, self.view.generation))
             && !self.view.anchored
             && !self.view.fetching
-            && self.access.typing_scope(chat)
+            && (self.access.typing_scope(chat)
+                || (allow_saved
+                    && self
+                        .access
+                        .reviewed_basic_target(chat)
+                        .is_some_and(|t| matches!(t, crate::access::DeliveryTarget::Saved(_)))))
             && self.access.permits_media_download(chat)
             && !self.settings.export_scope_blocked()
             && !self.contacts.export_scope_blocked()

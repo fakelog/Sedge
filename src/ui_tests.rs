@@ -12798,3 +12798,8 @@ mod chat_mute_ui_tests;
 
 #[path = "chat_mute_visual.rs"]
 mod chat_mute_visual;
+
+#[path = "cloud_draft_ui_tests.rs"]
+mod cloud_draft_ui_tests;
+#[path = "cloud_draft_visual.rs"]
+mod cloud_draft_visual;

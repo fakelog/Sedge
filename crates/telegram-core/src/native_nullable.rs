@@ -63,11 +63,21 @@ fn message(v: &mut Value) {
     nulls(v, "message", MESSAGE_NULLABLE);
     child(v, "interaction_info", interaction);
 }
+fn draft(v: &mut Value) {
+    if !typed(v, "draftMessage") {
+        return;
+    }
+    nulls(v, "draftMessage", &["reply_to", "suggested_post_info"]);
+    child(v, "content", |c| {
+        nulls(c, "draftMessageContentText", &["link_preview_options"])
+    });
+}
 fn chat(v: &mut Value) {
     if !typed(v, "chat") {
         return;
     }
-    nulls(v, "chat", &["block_list", "last_message"]);
+    nulls(v, "chat", &["block_list", "last_message", "draft_message"]);
+    child(v, "draft_message", draft);
     child(v, "last_message", message);
 }
 fn user(v: &mut Value) {
@@ -118,6 +128,10 @@ fn update(v: &mut Value) {
             child(v, "message", message)
         }
         Some("updateNewChat") => child(v, "chat", chat),
+        Some("updateChatDraftMessage") => {
+            nulls(v, "updateChatDraftMessage", &["draft_message"]);
+            child(v, "draft_message", draft);
+        }
         Some("updateChatLastMessage") => {
             nulls(v, "updateChatLastMessage", &["last_message"]);
             child(v, "last_message", message);

@@ -284,8 +284,16 @@ restart reconciliation have not been qualified.
   A normal close retains it; opting out or confirmed sign-out removes the
   active saved file. Existing memory drafts are saved only after a new edit.
   Replies, edits, attachment captions and all comment drafts are excluded.
-  Sedge never publishes these drafts to Telegram; cloud draft synchronization
-  is not implemented.
+  Sedge never publishes these drafts to Telegram. In an explicitly open
+  ordinary writable private/group chat or Saved Messages, **Chat actions → Cloud draft** can review
+  current native plain text and copy it into an unchanged empty memory composer
+  after a second matching native read, only if no saved device copy exists.
+  Reply, formatting, effects, suggested posts, media and customized previews
+  are excluded. No cloud draft is set, cleared or automatically consumed by
+  this action; ordinary text sends use native `clear_draft: false`, which leaves
+  nonlocal text drafts intact under signed TDLib 1.8.66's send path. Sedge does
+  not promise independent server refresh, and authenticated acceptance is
+  NOT_RUN. Cloud saving/synchronization is not implemented.
   The key lives with the profile; deletion is not secure erasure of backups
   or encrypted remnants of an interrupted write.
 - Forums: verified forum supergroups expose a searchable, paginated topic

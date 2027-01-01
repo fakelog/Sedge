@@ -10,6 +10,7 @@ mod cache_removal_ui;
 mod chat_date_jump;
 mod chat_list;
 mod chat_organization;
+mod cloud_draft_ui;
 mod contact_card_ui;
 mod contact_management;
 mod contacts;
