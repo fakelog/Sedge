@@ -18,6 +18,8 @@ pub enum Update {
     Group {
         group_id: i32,
         chat_id: i64,
+        /// Native settings owner for this batch of added notifications.
+        /// It can differ from the conversation that contains each message.
         settings_chat_id: i64,
         total_count: u32,
         /// TDLib sends zero sound/settings IDs for inventory backfill, muted
@@ -31,6 +33,7 @@ pub enum Update {
         entry: Entry,
     },
     Mute {
+        /// Some refers to the native settings owner; None is a scope-wide update.
         chat_id: Option<i64>,
     },
 }
@@ -185,6 +188,35 @@ mod tests {
             assert!(matches!(project(&group("-1",outgoing,silent,chat)),
                 Some(Update::Group{added,..}) if added[0].message_id.is_none()));
         }
+    }
+
+    #[test]
+    fn native_mention_batch_keeps_conversation_and_settings_chat_independent() {
+        // Signed TDLib applies settings_chat_id to added notifications, not
+        // to the message's location. A sender/peer's chat can't become the
+        // notification's conversation, even when it governs its settings.
+        for group_type in [
+            "notificationGroupTypeMessages",
+            "notificationGroupTypeMentions",
+        ] {
+            let mut delta = group("-1", false, false, -7);
+            delta["type"]["@type"] = json!(group_type);
+            delta["notification_settings_chat_id"] = json!(87);
+            assert!(
+                matches!(project(&delta), Some(Update::Group{chat_id:-7,settings_chat_id:87,alert:true,added,..}) if added==[Entry{id:8,date:100,message_id:Some(12)}])
+            );
+            delta["added_notifications"][0]["type"]["message"]["chat_id"] = json!(87);
+            assert!(
+                matches!(project(&delta),Some(Update::Group{chat_id:-7,settings_chat_id:87,added,..}) if added[0].message_id.is_none())
+            );
+        }
+        assert_eq!(
+            project(
+                &json!({"@type":"updateChatNotificationSettings","chat_id":87,"notification_settings":{"use_default_mute_for":false,"mute_for":3600}})
+            ),
+            Some(Update::Mute { chat_id: Some(87) })
+        );
+        assert!(project(&json!({"@type":"updateChatNotificationSettings","chat_id":87,"notification_settings":{"use_default_mute_for":true,"mute_for":3600}})).is_none());
     }
 
     #[test]

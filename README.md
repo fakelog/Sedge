@@ -395,8 +395,10 @@ restart reconciliation have not been qualified.
   retried. Populated-profile statistics and authenticated removal are NOT_RUN.
   Session-only opt-in alerts use TDLib notification groups and the Linux portal.
   Only generic text and, where v2 supports it, an opaque one-use Open action leave
-  the app; no preview, chat ID or silent/muted alert. A current action may open a
-  known chat in safe natural foreground. Inactive or busy actions wait up to 30
+  the app; no preview or chat ID. Silent notifications are skipped. A native
+  settings-chat ID governs mute (including mention/reply exceptions), separately
+  from the conversation opened by an action. A current action may open a known
+  chat in safe natural foreground. Inactive or busy actions wait up to 30
   seconds for explicit in-app Open/Dismiss; no forced activation. Host portal
   delivery and activation are NOT_RUN. Ordinary chats show
   native sender activity. Normal typing reports deliberate committed edits in

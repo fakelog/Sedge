@@ -17,6 +17,7 @@ use telegram_core::{Command, notification::Update};
 pub(crate) struct Banner {
     group: i32,
     chat: i64,
+    // Settings owner for this added notification, not the navigation target.
     settings_chat: i64,
     notification: i32,
     message: i64,
@@ -145,9 +146,10 @@ impl Notifications {
                 }
             }
             Update::Mute { chat_id } => {
-                let muted = |b: Banner| {
-                    chat_id.is_none() || chat_id == Some(b.settings_chat) || chat_id == Some(b.chat)
-                };
+                // TDLib's settings chat governs this notification. Mention and
+                // reply alerts may belong to a muted group but use a separate
+                // peer's settings. Keep their exact conversation target for Open.
+                let muted = |b: Banner| chat_id.is_none() || chat_id == Some(b.settings_chat);
                 self.clear_matching_deferred(muted);
                 if self.desired.is_some_and(muted) {
                     self.replace(None);
@@ -628,7 +630,7 @@ impl Desktop {
             .child(v_flex().gap_2()
                 .child(div().text_sm().font_semibold().child("Private by design"))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("Alerts contain only “New Telegram message”. No sender, chat, message preview or reply action is shared with your desktop. Muted and silent notifications are skipped."))
+                    .child("Alerts contain only “New Telegram message”. No sender, chat, message preview or reply action is shared with your desktop. Sedge skips silent notifications. Telegram may apply another chat’s settings to mentions or replies."))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
                     .child("If the desktop supports notification actions, a click can open a known chat. An inactive-window click waits up to 30 seconds for you to return and choose Open. Older or unavailable action services show plain alerts only."))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
@@ -759,6 +761,96 @@ mod tests {
         n.disable();
         n.observe(update(5, 1, 50, 100, true), None, true, true);
         assert!(n.desired.is_none());
+    }
+    fn distinct_settings_alert(id: i32) -> Update {
+        let mut delta = update(id, -77, i64::from(id) << 20, 100, true);
+        let Update::Group {
+            settings_chat_id, ..
+        } = &mut delta
+        else {
+            unreachable!()
+        };
+        *settings_chat_id = 22;
+        delta
+    }
+    #[test]
+    fn per_chat_mute_applies_to_recorded_settings_owner_not_message_location() {
+        let mut n = enabled();
+        // Viewing the governing peer chat is not viewing the group message.
+        n.observe(distinct_settings_alert(1), Some(22), true, true);
+        let b = n.desired.expect("native eligible mention");
+        assert_eq!((b.chat, b.settings_chat), (-77, 22));
+        n.observe(Update::Mute { chat_id: Some(-77) }, Some(22), true, true);
+        assert_eq!(n.desired, Some(b));
+        n.observe(Update::Mute { chat_id: Some(999) }, None, true, true);
+        assert_eq!(n.desired, Some(b));
+        // Settings owner is per added batch. Inventory-only updates don't
+        // replace the exact old banner's settings owner with the group's ID.
+        n.observe(
+            Update::Group {
+                group_id: 1,
+                chat_id: -77,
+                settings_chat_id: -77,
+                total_count: 1,
+                alert: false,
+                added: vec![],
+                removed: vec![],
+            },
+            None,
+            true,
+            true,
+        );
+        assert_eq!(n.desired, Some(b));
+        n.observe(Update::Mute { chat_id: Some(22) }, None, true, true);
+        assert!(n.desired.is_none());
+        n.observe(distinct_settings_alert(2), None, true, true);
+        n.suppress_current(Some(-77));
+        assert!(
+            n.desired.is_none(),
+            "viewing the actual conversation suppresses the alert"
+        );
+        n.observe(update(3, -77, 30, 100, true), None, true, true);
+        n.observe(Update::Mute { chat_id: Some(-77) }, None, true, true);
+        assert!(
+            n.desired.is_none(),
+            "ordinary group settings still govern ordinary alerts"
+        );
+        n.observe(distinct_settings_alert(4), None, true, true);
+        n.observe(Update::Mute { chat_id: None }, None, true, true);
+        assert!(n.desired.is_none(), "scope mute remains conservative");
+    }
+    #[test]
+    fn deferred_open_retains_both_native_ids_and_exact_revoke_authority() {
+        let now = std::time::Instant::now();
+        for (mute, should_clear) in [
+            (Some(-77), false),
+            (Some(999), false),
+            (Some(22), true),
+            (None, true),
+        ] {
+            let mut n = enabled();
+            n.observe(distinct_settings_alert(1), None, true, true);
+            let banner = n.desired.unwrap();
+            n.replace(None);
+            n.deferred = Some(super::native::Accepted {
+                banner,
+                id: "synthetic-mention".into(),
+                received: now,
+                session: 1,
+            });
+            n.observe(Update::Mute { chat_id: mute }, None, true, true);
+            if should_clear {
+                assert!(n.deferred.is_none());
+            } else {
+                let action = n.deferred.as_ref().expect("same deferred request");
+                assert_eq!(action.banner, banner);
+                assert_eq!((action.banner.chat, action.banner.settings_chat), (-77, 22));
+                n.suppress_current(Some(22));
+                assert!(n.deferred.is_some());
+                n.suppress_current(Some(-77));
+                assert!(n.deferred.is_none());
+            }
+        }
     }
     #[test]
     fn stale_confirmation_cannot_enable_a_new_session_or_disabled_request() {

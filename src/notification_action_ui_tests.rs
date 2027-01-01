@@ -720,3 +720,179 @@ fn exact_notification_action_never_unlocks_unknown_location_or_accepts_contradic
         "replay cannot navigate, resend, or settle unresolved exact owner"
     );
 }
+
+// An ordinary private group notification can be eligible under a peer chat's
+// settings. These are real GPUI navigation paths, but only synthetic mailbox
+// events; no host portal, account, or external delivery.
+const MENTION_GROUP: i64 = -77;
+const SETTINGS_PEER: i64 = 22;
+fn install_mention_group(app: &Entity<Desktop>, v: &mut VisualTestContext) {
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            let mut group = super::chat(MENTION_GROUP, true);
+            group.title = "Project group".into();
+            group.member_kind = Some(telegram_core::members::MemberKind::BasicGroup);
+            ui.receive(
+                Event::Chats(vec![
+                    super::chat(11, true),
+                    super::chat(SETTINGS_PEER, false),
+                    group,
+                ]),
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+    });
+}
+fn mention_banner(app: &Entity<Desktop>, v: &mut VisualTestContext, id: i32) -> String {
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            let Event::DesktopNotification(Update::Group {
+                group_id,
+                chat_id,
+                total_count,
+                alert,
+                added,
+                removed,
+                ..
+            }) = alert(MENTION_GROUP, id)
+            else {
+                unreachable!()
+            };
+            ui.receive(
+                Event::DesktopNotification(Update::Group {
+                    group_id,
+                    chat_id,
+                    settings_chat_id: SETTINGS_PEER,
+                    total_count,
+                    alert,
+                    added,
+                    removed,
+                }),
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+        assert!(app.read(cx).notifications.sent_fixture().is_some());
+        app.read(cx).notification_fixture_ack().unwrap()
+    })
+}
+fn mute_fixture(app: &Entity<Desktop>, v: &mut VisualTestContext, owner: Option<i64>) {
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(
+                Event::DesktopNotification(Update::Mute { chat_id: owner }),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+    });
+}
+#[gpui_kit::test]
+fn actual_mention_open_targets_group_even_while_governing_peer_is_visible(cx: &mut TestAppContext) {
+    let (app, mut v, rx) = active(cx);
+    v.simulate_accessibility_activation();
+    v.simulate_input("Retain the original draft");
+    enable(&app, &mut v, &rx);
+    install_mention_group(&app, &mut v);
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.open_chat(SETTINGS_PEER, w, cx);
+            ui.receive(
+                Event::HistorySettled {
+                    chat_id: SETTINGS_PEER,
+                    from_message_id: 0,
+                },
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::OpenChat(SETTINGS_PEER))
+    ));
+    cx.run_until_parked();
+    let id = mention_banner(&app, &mut v, 1);
+    mute_fixture(&app, &mut v, Some(MENTION_GROUP));
+    v.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).notification_fixture_id().as_deref(),
+            Some(id.as_str())
+        );
+        assert!(app.read(cx).notifications.sent_fixture().is_some());
+    });
+    click(&app, &mut v, &id, ACTION, Instant::now());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::OpenChat(MENTION_GROUP))
+    ));
+    v.update(|w, cx| {
+        assert_eq!(app.read(cx).conversation.chat_id, Some(MENTION_GROUP));
+        assert_eq!(
+            app.read(cx).conversation.draft(11),
+            "Retain the original draft"
+        );
+        assert!(w.try_find("deferred-notification-strip").is_none());
+    });
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn actual_deferred_mention_survives_group_mute_but_governing_mute_revokes(cx: &mut TestAppContext) {
+    let (app, mut v, rx) = active(cx);
+    enable(&app, &mut v, &rx);
+    install_mention_group(&app, &mut v);
+    cx.run_until_parked();
+    let first = mention_banner(&app, &mut v, 1);
+    inactive_click(&app, &mut v, &rx, &first);
+    cx.run_until_parked();
+    mute_fixture(&app, &mut v, Some(MENTION_GROUP));
+    v.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .notification_fixture_deferred(&first, MENTION_GROUP)
+        );
+        assert!(w.find("deferred-notification-open").visible());
+        w.click("deferred-notification-open", cx);
+        w.render_frame(cx);
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::OpenChat(MENTION_GROUP))
+    ));
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.open_chat(11, w, cx);
+            ui.receive(
+                Event::HistorySettled {
+                    chat_id: 11,
+                    from_message_id: 0,
+                },
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+    });
+    assert!(matches!(rx.try_recv(), Ok(Command::OpenChat(11))));
+    let second = mention_banner(&app, &mut v, 2);
+    inactive_click(&app, &mut v, &rx, &second);
+    cx.run_until_parked();
+    mute_fixture(&app, &mut v, Some(SETTINGS_PEER));
+    v.update(|w, cx| {
+        assert!(
+            !app.read(cx)
+                .notification_fixture_deferred(&second, MENTION_GROUP)
+        );
+        assert!(w.try_find("deferred-notification-strip").is_none());
+        assert_eq!(app.read(cx).conversation.chat_id, Some(11));
+    });
+    click(&app, &mut v, &second, ACTION, Instant::now());
+    assert!(rx.try_recv().is_err());
+}
