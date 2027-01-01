@@ -629,3 +629,6 @@ fn username_change_in_queue_cancels_before_transport_and_old_check_cannot_be_rep
 #[cfg(unix)]
 #[path = "self_photo_tests.rs"]
 mod self_photo_tests;
+
+#[path = "self_birthdate_tests.rs"]
+mod self_birthdate_tests;

@@ -1125,6 +1125,7 @@ impl State {
                 self.recheck_bot_action();
                 self.recheck_read_date_context();
                 self.recheck_archive_context();
+                self.recheck_birthday_profile_context();
                 self.sticker_rights_changed();
                 self.reconcile_receipt_context();
                 self.reconcile_content_context();
@@ -1150,6 +1151,7 @@ impl State {
                 self.cancel_text_edit(chat_id, generation);
                 self.recheck_read_date_context();
                 self.recheck_archive_context();
+                self.recheck_birthday_profile_context();
                 self.reconcile_receipt_context();
                 self.reconcile_content_context();
                 self.maybe_publish_sponsored_scope();
@@ -1235,6 +1237,7 @@ impl State {
         self.recheck_text_edit_scope();
         self.recheck_read_date_context();
         self.recheck_archive_context();
+        self.recheck_birthday_profile_context();
         self.sticker_rights_changed();
         self.recheck_read_date();
         self.refresh_bot_access();
@@ -3032,6 +3035,7 @@ impl State {
         self.recheck_text_edit_scope();
         self.recheck_read_date_context();
         self.recheck_archive_context();
+        self.recheck_birthday_profile_context();
         self.sticker_rights_changed();
         self.recheck_read_date();
         self.refresh_bot_access();

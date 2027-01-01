@@ -13,7 +13,10 @@ use std::{path::PathBuf, sync::Arc};
 use telegram_core::{
     Command,
     media::SelectedProfilePhoto,
-    self_profile::{Command as C, Event as E, Field, Outcome, Snapshot, Value},
+    privacy::Policy,
+    self_profile::{
+        Birthdate, BirthdaySnapshot, Command as C, Event as E, Field, Outcome, Snapshot, Value,
+    },
     settings::SettingsCommand,
 };
 
@@ -60,6 +63,13 @@ enum Fields {
         input: Entity<TextareaState>,
         _changed: Subscription,
     },
+    Birthday {
+        day: Entity<InputState>,
+        month: Entity<InputState>,
+        year: Entity<InputState>,
+        visibility: Policy,
+        _changed: Vec<Subscription>,
+    },
 }
 impl Fields {
     fn new(base: &Snapshot, w: &mut Window, cx: &mut Context<Desktop>) -> Self {
@@ -86,6 +96,36 @@ impl Fields {
                 }
             }
             Value::Photo(_) => unreachable!("photo has a separate reviewed-image editor"),
+            Value::Birthday(b) => {
+                let day = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .default_value(b.date.map(|d| d.day.to_string()).unwrap_or_default())
+                });
+                let month = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .default_value(b.date.map(|d| d.month.to_string()).unwrap_or_default())
+                });
+                let year = cx.new(|cx| {
+                    InputState::new(w, cx).default_value(
+                        b.date
+                            .and_then(|d| d.year)
+                            .map(|y| y.to_string())
+                            .unwrap_or_default(),
+                    )
+                });
+                let changed = vec![
+                    cx.observe(&day, |_, _, cx| cx.notify()),
+                    cx.observe(&month, |_, _, cx| cx.notify()),
+                    cx.observe(&year, |_, _, cx| cx.notify()),
+                ];
+                Self::Birthday {
+                    day,
+                    month,
+                    year,
+                    visibility: b.visibility,
+                    _changed: changed,
+                }
+            }
             Value::Bio(text) => {
                 let input = cx.new(|cx| {
                     TextareaState::new(w, cx)
@@ -106,6 +146,7 @@ impl Fields {
     fn focus(&self, w: &mut Window, cx: &mut Context<Desktop>) {
         match self {
             Self::Name { first, .. } => first.update(cx, |s, cx| s.focus(w, cx)),
+            Self::Birthday { day, .. } => day.update(cx, |s, cx| s.focus(w, cx)),
             Self::Username { input, .. } => input.update(cx, |s, cx| s.focus(w, cx)),
             Self::Bio { input, .. } => input.update(cx, |s, cx| s.focus(w, cx)),
         }
@@ -122,6 +163,39 @@ impl Fields {
                     first: first.value().to_string(),
                     last: last.value().to_string(),
                 })
+            }
+            Self::Birthday {
+                day,
+                month,
+                year,
+                visibility,
+                ..
+            } => {
+                let (day, month, year) = (day.read(cx), month.read(cx), year.read(cx));
+                if day.is_composing() || month.is_composing() || year.is_composing() {
+                    return None;
+                }
+                fn ascii_number<T: std::str::FromStr>(
+                    s: &str,
+                    min: usize,
+                    max: usize,
+                ) -> Option<T> {
+                    ((min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| s.parse().ok())
+                        .flatten()
+                }
+                let day = ascii_number(day.value().as_ref(), 1, 2)?;
+                let month = ascii_number(month.value().as_ref(), 1, 2)?;
+                let text = year.value();
+                let year = if text.is_empty() {
+                    None
+                } else {
+                    Some(ascii_number(text.as_ref(), 4, 4)?)
+                };
+                Some(Value::Birthday(BirthdaySnapshot {
+                    date: Some(Birthdate::new(day, month, year)?),
+                    visibility: *visibility,
+                }))
             }
             Self::Username { input, .. } => {
                 let s = input.read(cx);
@@ -185,7 +259,86 @@ fn title(field: Field) -> &'static str {
         Field::Bio => "Your bio",
         Field::Username => "Your username",
         Field::Photo => "Your profile photo",
+        Field::Birthday => "Your birthday",
     }
+}
+fn birthday_visibility(policy: Policy) -> &'static str {
+    match policy {
+        Policy::Everyone => "Everyone",
+        Policy::Contacts => "Your Telegram contacts",
+        Policy::Nobody => "Nobody else",
+    }
+}
+fn birthday_label(date: Option<Birthdate>) -> String {
+    let Some(date) = date else {
+        return "No birthday shown".into();
+    };
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let Some(month) = date
+        .month
+        .checked_sub(1)
+        .and_then(|m| months.get(usize::from(m)))
+    else {
+        return "Unavailable".into();
+    };
+    match date.year {
+        Some(year) => format!("{} {month} {year}", date.day),
+        None => format!("{} {month} (year omitted)", date.day),
+    }
+}
+fn birthdate_input(
+    state: &Entity<InputState>,
+    id: &'static str,
+    label: &'static str,
+) -> impl IntoElement {
+    let input = state.clone();
+    v_flex()
+        .min_w_0()
+        .flex_1()
+        .gap_1()
+        .child(div().text_sm().font_semibold().child(label))
+        .on_action(move |_: &gpui_kit::component::input::Enter, w, cx| {
+            if input.read(cx).focus_handle(cx).is_focused(w) && input.read(cx).is_composing() {
+                input.update(cx, |s, cx| s.unmark_text(w, cx));
+            }
+        })
+        .child(Input::new(state).id(id).aria_label(label))
+}
+fn birthday_visibility_detail(policy: Policy, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("birthday-visibility")
+                .test_support()
+                .role(Role::Label)
+                .aria_value(birthday_visibility(policy))
+                .text_sm()
+                .font_semibold()
+                .child(format!(
+                    "Current birthday visibility: {}",
+                    birthday_visibility(policy)
+                )),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Includes your year if provided. Sedge does not change this rule."),
+        )
 }
 fn value_labels(value: &Value, cx: &App) -> impl IntoElement {
     let content = match value {
@@ -216,6 +369,7 @@ fn value_labels(value: &Value, cx: &App) -> impl IntoElement {
             },
             cx,
         )),
+        Value::Birthday(b) => v_flex().child(detail("Birthday", birthday_label(b.date), cx)),
         Value::Photo(photo) => v_flex().child(detail(
             "Current main photo",
             match photo.main {
@@ -388,7 +542,10 @@ impl Desktop {
                                     && base.value.valid(Some(4096))
                                 || field == Field::Photo
                                     && base.bio_limit.is_none()
-                                    && matches!(&base.value,Value::Photo(p) if p.main.is_none_or(|m|m.id!=0) && p.public!=Some(0))) =>
+                                    && matches!(&base.value,Value::Photo(p) if p.main.is_none_or(|m|m.id!=0) && p.public!=Some(0))
+                                || field == Field::Birthday
+                                    && base.bio_limit.is_none()
+                                    && matches!(&base.value,Value::Birthday(p) if p.date.is_none_or(Birthdate::valid_calendar))) =>
                     {
                         if let Value::Bio(text) = &base.value {
                             p.bio = Some(text.clone());
@@ -453,7 +610,7 @@ impl Desktop {
                 {
                     return;
                 }
-                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field || matches!(v,Value::Photo(p) if p.sticker || p.main.is_none_or(|m|m.id==0||m.animated)))
+                if matches!(&outcome,Outcome::Verified(v) if v.field()!=flow.field || matches!(v,Value::Photo(p) if p.sticker || p.main.is_none_or(|m|m.id==0||m.animated)) || matches!(v,Value::Birthday(p) if p.date.is_none_or(|d|!d.valid_calendar())))
                 {
                     outcome = Outcome::Unverified(
                         "The updated profile field could not be verified. Refresh account details."
@@ -856,6 +1013,22 @@ impl Desktop {
             _ => None,
         }
     }
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn self_birthday_fixture_inputs(
+        &self,
+    ) -> Option<(Entity<InputState>, Entity<InputState>, Entity<InputState>)> {
+        let flow = self.settings.view.as_ref()?.self_profile.flow.as_ref()?;
+        let Phase::Editing {
+            fields: Fields::Birthday {
+                day, month, year, ..
+            },
+            ..
+        } = &flow.phase
+        else {
+            return None;
+        };
+        Some((day.clone(), month.clone(), year.clone()))
+    }
     #[cfg(all(test, feature = "ui-tests", unix))]
     pub(crate) fn own_photo_visual_fixture(
         &mut self,
@@ -940,7 +1113,7 @@ impl Desktop {
                 }
             }
             Phase::Editing { base, fields } => {
-                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported.",Field::Photo=>unreachable!("photo editor") }));
+                panel=panel.child(div().text_sm().text_color(cx.theme().muted_foreground).child(match base.value.field(){Field::Name=>"First name is required; first and last names can each contain up to 64 characters.",Field::Username=>"Choose a public username with 5–32 letters, numbers or underscores. Checking availability does not change your account.",Field::Bio=>"Your bio is profile text. Leave it empty to remove it. Line breaks are not supported.",Field::Photo=>unreachable!("photo editor"),Field::Birthday=>"Enter day and month as numbers. Year is optional (1800 or later, not in the future)." }));
                 match fields {
                     Fields::Name { first, last, .. } => {
                         panel = panel
@@ -957,6 +1130,28 @@ impl Desktop {
                         if let Some(reason) = &flow.check_error {
                             panel = panel.child(div().text_sm().child(reason.clone()));
                         }
+                    }
+                    Fields::Birthday {
+                        day,
+                        month,
+                        year,
+                        visibility,
+                        ..
+                    } => {
+                        panel = panel
+                            .child(birthday_visibility_detail(*visibility, cx))
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(birthdate_input(day, "birthday-day", "Day"))
+                                    .child(birthdate_input(
+                                        month,
+                                        "birthday-month",
+                                        "Month (1–12)",
+                                    )),
+                            )
+                            .child(birthdate_input(year, "birthday-year", "Year (optional)"));
                     }
                     Fields::Bio { input, .. } => {
                         let editor = input.clone();
@@ -1007,22 +1202,47 @@ impl Desktop {
                     .child(value_labels(desired, cx));
             }
             Phase::Reviewing { base, desired, .. } => {
-                panel = panel
-                    .child(div().text_sm().child(
-                        "This changes your Telegram account, not just Sedge on this device.",
-                    ))
-                    .child(div().text_sm().font_semibold().child("Currently"))
-                    .child(value_labels(&base.value, cx))
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .pt_3()
-                            .text_sm()
-                            .font_semibold()
-                            .child("After saving"),
-                    )
-                    .child(value_labels(desired, cx));
+                if let (Value::Birthday(before), Value::Birthday(after)) = (&base.value, desired) {
+                    panel = panel
+                        .child(birthday_visibility_detail(after.visibility, cx))
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(div().flex_1().min_w_0().child(detail(
+                                    "Current birthday",
+                                    birthday_label(before.date),
+                                    cx,
+                                )))
+                                .child(div().flex_1().min_w_0().child(detail(
+                                    "After saving",
+                                    birthday_label(after.date),
+                                    cx,
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child("This updates the birthday on your Telegram account."),
+                        );
+                } else {
+                    panel = panel
+                        .child(div().text_sm().child(
+                            "This changes your Telegram account, not just Sedge on this device.",
+                        ))
+                        .child(div().text_sm().font_semibold().child("Currently"))
+                        .child(value_labels(&base.value, cx))
+                        .child(
+                            div()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .pt_3()
+                                .text_sm()
+                                .font_semibold()
+                                .child("After saving"),
+                        )
+                        .child(value_labels(desired, cx));
+                }
             }
             Phase::PhotoPending { preview, dimension } => {
                 panel = panel.child(div().id("own-photo-preview").test_support().role(Role::Image).aria_label("Submitted profile JPEG preview")
@@ -1044,6 +1264,7 @@ impl Desktop {
                         "Telegram confirmed the upload and reports a new static main profile photo. The processed image was not independently downloaded.".into(),
                         false,
                     ),
+                    Outcome::Verified(Value::Birthday(_)) => ("Telegram accepted the change; the current native birthday and visibility match.".into(),false),
                     Outcome::Verified(_) => (
                         "Telegram accepted the change and its current profile matches.".into(),
                         false,
@@ -1129,7 +1350,11 @@ impl Desktop {
                         .child(
                             Button::new("confirm-profile-change")
                                 .primary()
-                                .label("Save to Telegram")
+                                .label(if flow.field == Field::Birthday {
+                                    "Save birthday"
+                                } else {
+                                    "Save to Telegram"
+                                })
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.confirm_self_profile(generation, serial, w, cx)
                                 })),

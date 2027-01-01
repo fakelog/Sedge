@@ -974,6 +974,11 @@ impl Desktop {
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.begin_self_profile(generation, telegram_core::self_profile::Field::Username,w,cx)
                         }))))
+                    .child(h_flex().gap_3().items_start()
+                        .child(div().flex_1().min_w_0().child(detail("Birthday", "Review birthday and visibility".into(), cx)))
+                        .child(Button::new("edit-own-birthday").small().ghost().label("View or edit…").accessibility_label("View or edit your birthday")
+                            .disabled(v.busy() || person_busy || media_busy || v.self_profile.requires_refresh)
+                            .on_click(cx.listener(move |app, _, w, cx| app.begin_self_profile(generation, telegram_core::self_profile::Field::Birthday,w,cx)))))
                     .child(detail(
                         "Phone number",
                         profile

@@ -116,7 +116,7 @@ fn setting_from(v: &Value) -> Option<Setting> {
 fn setting_wire(s: Setting) -> Value {
     json!({"@type":setting_name(s)})
 }
-fn rules(v: &Value) -> Option<Vec<Value>> {
+pub(super) fn rules(v: &Value) -> Option<Vec<Value>> {
     if kind(v) != "userPrivacySettingRules" {
         return None;
     }
@@ -129,7 +129,7 @@ const DENY: &str = "userPrivacySettingRuleRestrictAll";
 fn bare(v: &Value, t: &str) -> bool {
     kind(v) == t && v.as_object().is_some_and(|o| o.len() == 1)
 }
-fn simple(r: &[Value]) -> Option<Policy> {
+pub(super) fn simple(r: &[Value]) -> Option<Policy> {
     // First-match semantics. Do not simplify any extra/exception rule, even if
     // shadowed by an earlier global rule: the exact original vector stays read-only.
     match r {

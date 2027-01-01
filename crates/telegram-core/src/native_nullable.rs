@@ -77,7 +77,13 @@ fn full_user(v: &mut Value) {
     nulls(
         v,
         "userFullInfo",
-        &["block_list", "photo", "personal_photo", "public_photo"],
+        &[
+            "block_list",
+            "photo",
+            "personal_photo",
+            "public_photo",
+            "birthdate",
+        ],
     );
 }
 fn forum_topic(v: &mut Value) {

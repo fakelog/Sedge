@@ -613,3 +613,8 @@ mod self_photo_ui_tests;
 #[cfg(unix)]
 #[path = "self_photo_visual.rs"]
 mod self_photo_visual;
+
+#[path = "self_birthday_ui_tests.rs"]
+mod self_birthday_ui_tests;
+#[path = "self_birthday_visual.rs"]
+mod self_birthday_visual;

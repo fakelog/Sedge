@@ -142,7 +142,13 @@ restart reconciliation have not been qualified.
   pixels), previews a metadata-free prepared copy and uploads only after a
   separate confirmation. A correlated native Ok and changed static self photo
   in the current native account/full-info readings are required. The processed
-  image is not independently downloaded; authenticated upload NOT_RUN. Phone,
+  image is not independently downloaded; authenticated upload NOT_RUN. Birthday
+  setting/replacement uses a valid day and month with an optional year, no guessed
+  date, and an explicit review of the current simple Telegram birthday audience.
+  The exact birthday and visibility rules are checked before sending and after
+  native acceptance; Sedge does not change privacy. Custom or unreadable birthday
+  visibility is not editable here. Reads are current native state, not a forced
+  server refresh. Authenticated birthday changes NOT_RUN; removal, phone,
   public/fallback and animated photo editing remain unsupported.
   Another device's session can be revoked explicitly, with a subsequent authoritative session-list check. Privacy
   settings show phone number, last seen/online and profile photo visibility;
