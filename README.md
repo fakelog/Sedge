@@ -153,7 +153,15 @@ restart reconciliation have not been qualified.
   others' read timestamps. Normal read check marks and typing are unchanged.
   The exact setting is rechecked before applying it and read again after
   Telegram accepts it; uncertain results require an explicit refresh. Actual
-  authenticated privacy changes remain NOT_RUN.
+  authenticated privacy changes remain NOT_RUN. Archive settings explicitly load
+  and review whether unmuted chats return to the chat list, stay archived only
+  when explicitly included/pinned in folders, or all stay archived. Sedge
+  preserves the unknown-chat auto-archive/mute flag and the dormant folder bit.
+  Archive and read-timestamp writes share one native account-operation owner;
+  all archive flags are rechecked and read back. A missing native terminal
+  blocks another such write until settlement or session close. This does not
+  lock other Telegram sessions, and Sedge does not move chats itself.
+  Authenticated archive preference changes are NOT_RUN.
   Blocked settings list the main account block list with paginated human
   identities. Explicitly reviewed unblocking of one user or chat requires two
   complete matching scans of the server list. Chat actions can also block an

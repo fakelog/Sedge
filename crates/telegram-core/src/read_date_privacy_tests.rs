@@ -429,3 +429,6 @@ fn read_date_native_restriction_does_not_disable_normal_view_or_typing() {
         "Normal typing stays enabled"
     );
 }
+
+#[path = "archive_settings_tests.rs"]
+mod archive_settings_tests;

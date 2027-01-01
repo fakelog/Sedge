@@ -1,3 +1,5 @@
+#[path = "archive_settings.rs"]
+mod archive;
 #[path = "read_date_privacy.rs"]
 mod read_date;
 use super::{E, Operation as SettingsOperation, Request, State, TIMEOUT, error, kind};
@@ -23,6 +25,10 @@ pub(in crate::state) enum Operation {
     ReadDatePreflight(u64, u64),
     ReadDateWrite(u64, u64),
     ReadDateVerify(u64, u64),
+    ArchiveRead(u64, u64),
+    ArchivePreflight(u64, u64),
+    ArchiveWrite(u64, u64),
+    ArchiveVerify(u64, u64),
 }
 impl Operation {
     pub(super) fn generation(self) -> u64 {
@@ -34,8 +40,21 @@ impl Operation {
             | Self::ReadDateRead(g, _)
             | Self::ReadDatePreflight(g, _)
             | Self::ReadDateWrite(g, _)
-            | Self::ReadDateVerify(g, _) => g,
+            | Self::ReadDateVerify(g, _)
+            | Self::ArchiveRead(g, _)
+            | Self::ArchivePreflight(g, _)
+            | Self::ArchiveWrite(g, _)
+            | Self::ArchiveVerify(g, _) => g,
         }
+    }
+    fn archive(self) -> bool {
+        matches!(
+            self,
+            Self::ArchiveRead(..)
+                | Self::ArchivePreflight(..)
+                | Self::ArchiveWrite(..)
+                | Self::ArchiveVerify(..)
+        )
     }
     fn read_date(self) -> bool {
         matches!(
@@ -54,6 +73,7 @@ pub(super) struct Privacy {
     serial: u64,
     change: Option<Change>,
     read_date: read_date::ReadDateState,
+    archive: archive::ArchiveState,
 }
 #[derive(Default)]
 struct Slot {
@@ -80,7 +100,7 @@ struct Change {
 }
 impl Privacy {
     pub(super) fn busy(&self) -> bool {
-        self.change.is_some() || self.read_date.busy()
+        self.change.is_some() || self.read_date.busy() || self.archive.busy()
     }
 }
 fn setting_name(s: Setting) -> &'static str {
@@ -278,15 +298,11 @@ impl State {
             // shared gate before its event reached the UI. Settle a new
             // read-date review as rejected; never contradict an identical
             // read-date owner already in progress.
-            if let C::ApplyReadDate {
-                revision,
-                requested,
-                ..
-            } = cmd
-                && !w.privacy.read_date.owns_review(revision, requested)
-            {
-                self.privacy_event(g,P::ReadDateChanged{revision,requested,
-                    outcome:Outcome::Rejected("Another account change is pending. No read timestamp change was requested.".into())});
+            match cmd {
+                C::ApplyReadDate { revision, requested, .. } if !w.privacy.read_date.owns_review(revision,requested) => self.privacy_event(g,P::ReadDateChanged{revision,requested,outcome:Outcome::Rejected("Another account change is pending. No read timestamp change was requested.".into())}),
+                C::ApplyArchive { revision, requested, .. } if !w.privacy.archive.owns_review(revision,requested) => self.privacy_event(g,P::ArchiveChanged{revision,requested,outcome:Outcome::Rejected("Another account change is pending. No archive change was requested.".into())}),
+                C::ReadArchive => self.privacy_event(g,P::ArchiveSnapshot{result:Err("Finish the pending account change before loading archive settings.".into())}),
+                _ => {}
             }
             return;
         }
@@ -308,7 +324,16 @@ impl State {
                     self.get_privacy(Operation::Read(g, s, serial), s);
                 }
                 self.read_date_begin_read(g);
+                if self.privacy_for().archive.opened() {
+                    self.archive_begin_read(g);
+                }
             }
+            C::ReadArchive => self.archive_begin_read(g),
+            C::ApplyArchive {
+                revision,
+                previous,
+                requested,
+            } => self.archive_apply(g, revision, previous, requested),
             C::ApplyReadDate {
                 revision,
                 previous,
@@ -361,6 +386,10 @@ impl State {
         }
         if op.read_date() {
             self.read_date_privacy_reply(op, v);
+            return;
+        }
+        if op.archive() {
+            self.archive_reply(op, v);
             return;
         }
         let raw = rules(v);
@@ -442,7 +471,11 @@ impl State {
             Operation::ReadDateRead(..)
             | Operation::ReadDatePreflight(..)
             | Operation::ReadDateWrite(..)
-            | Operation::ReadDateVerify(..) => unreachable!("read date handled separately"),
+            | Operation::ReadDateVerify(..)
+            | Operation::ArchiveRead(..)
+            | Operation::ArchivePreflight(..)
+            | Operation::ArchiveWrite(..)
+            | Operation::ArchiveVerify(..) => unreachable!("global privacy handled separately"),
         }
     }
     pub(super) fn privacy_update(&mut self, v: &Value) {
@@ -509,6 +542,7 @@ impl State {
             return;
         }
         self.read_date_tick(g, now);
+        self.archive_tick(g, now);
         for s in Setting::ALL {
             if let Some((serial, _)) = self.privacy_for().slots[s.index()]
                 .read

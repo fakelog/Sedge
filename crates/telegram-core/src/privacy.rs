@@ -60,8 +60,60 @@ pub struct ReadDateSnapshot {
     pub can_change: bool,
 }
 
+/// Ordinary archive behavior on the Telegram account. The unknown-chat flag
+/// is projected but never changed by this editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveSettings {
+    pub archive_and_mute_unknown: bool,
+    pub keep_unmuted: bool,
+    pub keep_folder_chats: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveMode {
+    ReturnUnmuted,
+    KeepFolderChats,
+    KeepAll,
+}
+impl ArchiveSettings {
+    pub fn mode(self) -> ArchiveMode {
+        if self.keep_unmuted {
+            ArchiveMode::KeepAll
+        } else if self.keep_folder_chats {
+            ArchiveMode::KeepFolderChats
+        } else {
+            ArchiveMode::ReturnUnmuted
+        }
+    }
+    pub fn with_mode(self, mode: ArchiveMode) -> Self {
+        let (keep_unmuted, keep_folder_chats) = match mode {
+            ArchiveMode::ReturnUnmuted => (false, false),
+            ArchiveMode::KeepFolderChats => (false, true),
+            // Native ignores the folder bit while keep_unmuted is true.
+            // Preserve its actual dormant value rather than normalize it.
+            ArchiveMode::KeepAll => (true, self.keep_folder_chats),
+        };
+        Self {
+            keep_unmuted,
+            keep_folder_chats,
+            ..self
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveSnapshot {
+    pub revision: u64,
+    pub settings: ArchiveSettings,
+    pub can_change: bool,
+}
+
 pub enum PrivacyCommand {
     Read,
+    ReadArchive,
+    ApplyArchive {
+        revision: u64,
+        previous: ArchiveSettings,
+        requested: ArchiveMode,
+    },
     ApplyReadDate {
         revision: u64,
         previous: bool,
@@ -82,6 +134,14 @@ pub enum Outcome {
 }
 #[derive(Clone)]
 pub enum PrivacyEvent {
+    ArchiveSnapshot {
+        result: Result<ArchiveSnapshot, String>,
+    },
+    ArchiveChanged {
+        revision: u64,
+        requested: ArchiveMode,
+        outcome: Outcome,
+    },
     ReadDateSnapshot {
         result: Result<ReadDateSnapshot, String>,
     },

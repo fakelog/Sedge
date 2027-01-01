@@ -1,4 +1,6 @@
 //! A focused privacy page. Only known simple policies can be edited.
+#[path = "archive_settings_ui.rs"]
+mod archive;
 #[path = "read_date_privacy_ui.rs"]
 mod read_date;
 use super::{Desktop, Tab};
@@ -29,6 +31,7 @@ pub(super) struct PrivacyUi {
     opened: bool,
     values: [Option<Result<Snapshot, String>>; 3],
     read_date: read_date::ReadDateUi,
+    archive: archive::ArchiveUi,
     review: Option<Review>,
     serial: u64,
     dialog: Option<DialogId>,
@@ -51,10 +54,10 @@ impl PrivacyUi {
         self.opened && self.values.iter().any(Option::is_none)
     }
     pub(super) fn busy(&self) -> bool {
-        self.pending.is_some() || self.read_date.busy()
+        self.pending.is_some() || self.read_date.busy() || self.archive.busy()
     }
     fn reviewing(&self) -> bool {
-        self.review.is_some() || self.read_date.reviewing()
+        self.review.is_some() || self.read_date.reviewing() || self.archive.reviewing()
     }
     pub(super) fn take_dialog(&mut self) -> Option<DialogId> {
         self.dialog.take()
@@ -146,6 +149,7 @@ impl Desktop {
         p.opened = true;
         p.values = Default::default();
         p.read_date.start_read();
+        p.archive.refresh_if_opened();
         p.local_error = None;
         p.result = None;
         p.expanded = None;
@@ -343,6 +347,12 @@ impl Desktop {
         };
         let p = &mut v.privacy;
         match event {
+            E::ArchiveSnapshot { result } => p.receive_archive_snapshot(result, w, cx),
+            E::ArchiveChanged {
+                revision,
+                requested,
+                outcome,
+            } => p.receive_archive_result(revision, requested, outcome),
             E::ReadDateSnapshot { result } => p.receive_read_date_snapshot(result, w, cx),
             E::ReadDateChanged {
                 revision,
@@ -405,6 +415,7 @@ impl Desktop {
             .child(self.read_date_privacy_row(cx))
             .child(self.typing_settings_row(cx))
             .child(self.receipt_settings_row(cx))
+            .child(self.archive_settings_row(cx))
             .into_any_element()
     }
     fn privacy_row(&self, setting: Setting, cx: &mut Context<Self>) -> AnyElement {

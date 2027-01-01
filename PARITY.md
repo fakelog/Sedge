@@ -10,7 +10,7 @@ method alone is not an implemented feature.
 | Domain | Acceptance target |
 |---|---|
 | Account/session | Phone/QR/2FA/email states, account recovery, reconnect, logout, account switching, expiration and private session storage |
-| Daily messaging | Main/archive/folders, pins, unread and read receipts, search, history pagination, forum topics/comments, reply/edit/delete/forward, drafts, UTF-16 entities, typing, bounded timed mute/unmute/default (current native readback; authenticated NOT_RUN) |
+| Daily messaging | Main/archive/folders (reviewed native archive settings), pins, unread and read receipts, search, history pagination, forum topics/comments, reply/edit/delete/forward, drafts, UTF-16 entities, typing, bounded timed mute/unmute/default (current native readback; authenticated NOT_RUN) |
 | Media | Photo/video/file/album, upload and download, progress/cancel, audio and voice/video notes, stickers/GIF, reactions, polls, location; local playback and permission checks |
 | Community | Contacts, profile, group/channel management, topics, invites, permissions, admin rights, scheduled and silent posts |
 | Desktop integration | Notifications, settings, privacy and blocked users, active sessions, shortcut/navigation/accessibility, theme, export |
@@ -479,6 +479,14 @@ proof and sponsored bindings remain scoped; rejected group reviews preserve
 approved, queued and physically submitted album, voice/video and scheduled
 mutation owners. Authenticated group/channel information, group edits and outgoing
 read-time requests are NOT_RUN.
+
+Archive behavior uses signed TDLib 1.8.66 get/setArchiveChatListSettings,
+with exact three-flag preflight and readback. The unknown-chat gate is read-only;
+the dormant folder flag remains unchanged while keeping all unmuted chats
+archived. Archive/read-date writes share one native session mutation owner,
+including unresolved physical writes, because TDLib merges both into its
+server global privacy object. There is no cross-device CAS or Sedge automatic
+chat movement; authenticated settings changes remain NOT_RUN.
 
 Read timestamp privacy uses only the signed TDLib 1.8.66
 `getReadDatePrivacySettings` / `setReadDatePrivacySettings` methods with the

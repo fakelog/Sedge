@@ -308,6 +308,7 @@ impl Desktop {
                 el.child(div().text_xs().text_color(cx.theme().danger).child(reason)))
             .when(date.busy(),|el|el.child(div().id("read-date-privacy-pending").test_support().text_sm()
                 .text_color(cx.theme().muted_foreground).child("Checking and verifying with Telegram…")))
+            .when(!date.busy()&&date.result.is_none()&&date.value.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|s|!s.can_change),|el|el.child(div().id("read-date-account-readonly").test_support().text_xs().text_color(cx.theme().muted_foreground).child("Refresh after any pending account privacy change has settled.")))
             .when_some(date.result.as_ref(),|el,result|{
                 let (message,problem)=match result {
                     Outcome::Verified=>("Read timestamp privacy verified.".into(),false),

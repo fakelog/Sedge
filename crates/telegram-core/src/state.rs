@@ -743,6 +743,7 @@ impl State {
                 && self.allow_schedule_edit_dispatch(&request)
                 && self.allow_native_profile_dispatch(&request, now)
                 && self.allow_native_read_date_privacy_dispatch(&request, now)
+                && self.allow_native_archive_dispatch(&request, now)
                 && self.allow_native_date_jump_dispatch(&request)
                 && self.allow_native_chat_message_search_dispatch(&request)
                 && self.allow_native_global_search_dispatch(&request)
@@ -766,6 +767,7 @@ impl State {
                 self.mark_advanced_text_dispatch(&request);
                 self.mark_schedule_edit_dispatch(&request);
                 self.mark_text_edit_dispatch(&request);
+                self.mark_global_privacy_dispatch(&request);
                 return Some(request);
             }
             crate::transport::redact_auth_request(&mut request);
@@ -1122,6 +1124,7 @@ impl State {
                 self.request_text_edit(chat_id, message_id, generation);
                 self.recheck_bot_action();
                 self.recheck_read_date_context();
+                self.recheck_archive_context();
                 self.sticker_rights_changed();
                 self.reconcile_receipt_context();
                 self.reconcile_content_context();
@@ -1146,6 +1149,7 @@ impl State {
             } => {
                 self.cancel_text_edit(chat_id, generation);
                 self.recheck_read_date_context();
+                self.recheck_archive_context();
                 self.reconcile_receipt_context();
                 self.reconcile_content_context();
                 self.maybe_publish_sponsored_scope();
@@ -1230,6 +1234,7 @@ impl State {
         self.recheck_contact_card_scope();
         self.recheck_text_edit_scope();
         self.recheck_read_date_context();
+        self.recheck_archive_context();
         self.sticker_rights_changed();
         self.recheck_read_date();
         self.refresh_bot_access();
@@ -2295,6 +2300,7 @@ impl State {
         self.reset_typing();
         self.close_settings();
         self.release_closed_profile_photo();
+        self.release_closed_global_privacy();
         self.finish_forwarding_session();
         self.finish_reaction_session();
         self.finish_scoped_send_session();
@@ -3025,6 +3031,7 @@ impl State {
         self.tick_location(std::time::Instant::now());
         self.recheck_text_edit_scope();
         self.recheck_read_date_context();
+        self.recheck_archive_context();
         self.sticker_rights_changed();
         self.recheck_read_date();
         self.refresh_bot_access();
@@ -3046,6 +3053,7 @@ impl State {
             return;
         }
         if let Some(extra) = v.get("@extra") {
+            self.settle_global_privacy_dispatch(&v);
             if let Some(tag) = extra.as_str().and_then(|s| s.parse().ok())
                 && let Some(q) = self.pending.remove(&tag)
             {

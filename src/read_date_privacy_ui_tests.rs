@@ -302,3 +302,8 @@ fn read_date_ui_unverified_or_missing_readback_requires_explicit_refresh(cx: &mu
     );
     assert!(rx.try_recv().is_err(), "Refresh is a read, not a mutation");
 }
+
+#[path = "archive_settings_ui_tests.rs"]
+mod archive_settings_ui_tests;
+#[path = "archive_settings_visual.rs"]
+mod archive_settings_visual;

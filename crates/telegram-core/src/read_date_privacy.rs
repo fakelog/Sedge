@@ -122,6 +122,7 @@ impl State {
         can_change: bool,
         why: Option<String>,
     ) {
+        let can_change = can_change && !self.global_privacy_write_pending();
         let slot = self.date_privacy();
         let revision = slot.revision.checked_add(1);
         slot.value = value.filter(|_| revision.is_some());
@@ -196,6 +197,10 @@ impl State {
         requested: bool,
     ) {
         let owner = self.date_owner(g);
+        if self.global_privacy_write_pending() {
+            self.privacy_event(g,P::ReadDateChanged{revision,requested,outcome:Outcome::Rejected("A previous account privacy change has not settled. Wait for Telegram or reconnect; no change was requested.".into())});
+            return;
+        }
         let s = self.date_privacy();
         if owner.is_none()
             || !s.can_change
@@ -304,7 +309,8 @@ impl State {
                     && now < c.deadline
                     && !c.dispatched
                     && (c.phase != Phase::Write
-                        || (s.can_change
+                        || (!self.global_privacy_write_pending()
+                            && s.can_change
                             && s.revision == c.revision
                             && s.value == Some((owner, c.previous))))
             }),

@@ -59,6 +59,10 @@ pub(super) struct Settings {
     workspace: Option<Workspace>,
     // On a missing terminal reply, TDLib may still own the upload path.
     unsettled_photo: Option<crate::staging::Stage>,
+    // TDLib archive and read-date setters both read/replace the same complete
+    // server globalPrivacySettings object. A physically sent request can
+    // outlive a UI timeout; release only on its exact native terminal or Closed.
+    global_privacy_wire: Option<u64>,
 }
 struct Workspace {
     self_profile: self_profile_state::SelfProfile,
@@ -86,6 +90,7 @@ struct Phase {
 impl Settings {
     pub(super) fn switch_busy(&self) -> bool {
         self.unsettled_photo.is_some()
+            || self.global_privacy_wire.is_some()
             || self.workspace.as_ref().is_some_and(|w| {
                 w.phase.is_some()
                     || w.self_profile.switch_busy()
@@ -253,11 +258,44 @@ impl State {
             && self.settings.generation == g
             && self.settings.workspace.is_some()
     }
+    pub(super) fn global_privacy_write_pending(&self) -> bool {
+        self.settings.global_privacy_wire.is_some()
+    }
+    pub(super) fn mark_global_privacy_dispatch(&mut self, v: &Value) {
+        // Only called after every exact send gate has succeeded.
+        if matches!(
+            kind(v),
+            "setArchiveChatListSettings" | "setReadDatePrivacySettings"
+        ) {
+            let tag = v["@extra"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .expect("owned global privacy write");
+            debug_assert!(self.settings.global_privacy_wire.is_none());
+            self.settings.global_privacy_wire = Some(tag);
+        }
+    }
+    pub(super) fn settle_global_privacy_dispatch(&mut self, v: &Value) {
+        let tag = v["@extra"].as_str().and_then(|s| s.parse::<u64>().ok());
+        let terminal = kind(v) == "ok"
+            || (kind(v) == "error"
+                && v["code"]
+                    .as_i64()
+                    .is_some_and(|code| i32::try_from(code).is_ok())
+                && v["message"].is_string());
+        if terminal && tag.is_some() && tag == self.settings.global_privacy_wire {
+            self.settings.global_privacy_wire = None;
+        }
+    }
+    pub(super) fn release_closed_global_privacy(&mut self) {
+        self.settings.global_privacy_wire = None;
+    }
     pub(super) fn release_closed_profile_photo(&mut self) {
         self.settings.unsettled_photo = None;
     }
     pub(super) fn close_settings(&mut self) {
         self.finish_self_profile_on_close();
+        self.finish_archive_on_close();
         self.close_storage_reads();
         self.finish_blocked_session();
         // An authorization transition can arrive in the same receive burst as
@@ -278,6 +316,10 @@ impl State {
                                     | privacy_settings::Operation::ReadDatePreflight(..)
                                     | privacy_settings::Operation::ReadDateWrite(..)
                                     | privacy_settings::Operation::ReadDateVerify(..)
+                                    | privacy_settings::Operation::ArchiveRead(..)
+                                    | privacy_settings::Operation::ArchivePreflight(..)
+                                    | privacy_settings::Operation::ArchiveWrite(..)
+                                    | privacy_settings::Operation::ArchiveVerify(..)
                             )
                             | Operation::Blocked(blocked_settings::Operation::Write(..))
                     )
