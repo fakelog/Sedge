@@ -242,6 +242,7 @@ impl Desktop {
                 },
             ),
             cx.observe(&composer, |this, state, cx| {
+                this.reconcile_cloud_queue_text(cx);
                 if state.read(cx).is_composing() {
                     this.interrupt_read_receipts();
                     this.typing_preedit();

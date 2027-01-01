@@ -12,6 +12,8 @@ mod attachments;
 mod bot_keyboard_state;
 #[path = "cache_removal_state.rs"]
 mod cache_removal_state;
+#[path = "cloud_draft_queue.rs"]
+mod cloud_draft_queue;
 #[path = "cloud_draft_state.rs"]
 mod cloud_draft_state;
 #[path = "contact_management.rs"]
@@ -198,6 +200,7 @@ enum Request {
     MemberAdd(member_add_state::Op),
     ProfilePhoto(profile_photo_state::Op),
     CloudDraft(cloud_draft_state::Op),
+    CloudQueue(cloud_draft_queue::Op),
     PollVoters(polls::voters::Op),
     ContactCard(u64, contact_card_state::Step),
     StaticLocation(u64, location_state::Step),
@@ -472,6 +475,7 @@ pub(super) struct State {
     database_key: crate::storage::DatabaseKey,
     drafts: draft_session::DraftSession,
     cloud_draft: cloud_draft_state::CloudDraft,
+    cloud_queue: cloud_draft_queue::CloudQueue,
     account: account::Account,
     contacts: contacts::Directory,
     members: member_state::Members,
@@ -566,6 +570,7 @@ impl State {
             && !self.member_add.active()
             && !self.profile_photos.busy()
             && !self.cloud_draft.active()
+            && !self.cloud_queue.busy()
             && !self.organization.switch_busy()
             && !self.video_upload.active_work()
             && !self.album_upload.active_work()
@@ -586,6 +591,7 @@ impl State {
             database_key,
             drafts: Default::default(),
             cloud_draft: Default::default(),
+            cloud_queue: Default::default(),
             account: Default::default(),
             contacts: Default::default(),
             members: Default::default(),
@@ -720,6 +726,7 @@ impl State {
                 return None;
             }
             self.recheck_cloud_draft();
+            self.recheck_cloud_queue();
             self.tick_folder_creation();
             self.tick_group_creation();
             self.tick_member_add();
@@ -859,6 +866,7 @@ impl State {
             return;
         }
         self.close_cloud_draft(None);
+        self.cancel_cloud_queue_scope();
         self.stop_typing();
         self.events
             .push_back(Event::Typing(crate::typing::Event::Clear));
@@ -1021,12 +1029,16 @@ impl State {
         self.tick_profile_photos();
         self.tick_chat_notifications();
         self.recheck_cloud_draft();
+        self.recheck_cloud_queue();
         if let Command::CloudDraft(c) = cmd {
             self.cloud_draft_command(c);
             return;
         }
         // Explicit scope/work changes revoke a native draft review. Passive
         // normal typing/receipt suspension is not a competing user action.
+        if self.cloud_queue.busy() && cmd.invalidates_media_export() {
+            self.cancel_cloud_queue_scope();
+        }
         if self.cloud_draft.active() && cmd.invalidates_media_export() {
             self.close_cloud_draft(Some(
                 "The current conversation action changed. Reopen the draft.",
@@ -2266,6 +2278,7 @@ impl State {
                 self.cancel_peer_ads();
                 self.reset_read_receipts(self.auth == AuthStage::Ready);
                 self.close_cloud_draft(None);
+                self.cancel_cloud_queue_scope();
                 self.close_read_date();
                 self.close_bot_action();
                 self.close_members_scope();
@@ -2311,6 +2324,7 @@ impl State {
         self.close_member_add_session();
         self.close_profile_photos_session();
         self.close_cloud_draft(None);
+        self.close_cloud_queue_session();
         self.close_chat_notifications();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
@@ -2638,6 +2652,7 @@ impl State {
             Request::MemberAdd(op) => self.member_add_reply(op, v),
             Request::ProfilePhoto(op) => self.profile_photo_reply(op, v),
             Request::CloudDraft(op) => self.cloud_draft_reply(op, v),
+            Request::CloudQueue(op) => self.cloud_queue_reply(op, v),
             Request::PollVoters(op) => self.poll_voters_reply(op, v),
             Request::PollCheck(vote) => self.poll_check(vote, v),
             Request::PollSend(vote) => self.poll_vote_reply(vote, v),
@@ -3047,6 +3062,7 @@ impl State {
         self.observe_member_add(&v);
         self.apply_native_update(v);
         self.recheck_cloud_draft();
+        self.recheck_cloud_queue();
         self.tick_folder_creation();
         self.tick_group_creation();
         self.tick_member_add();
@@ -3096,6 +3112,7 @@ impl State {
         }
         crate::native_nullable::canonicalize(&mut v);
         self.observe_cloud_draft(&v);
+        self.observe_cloud_queue(&v);
         self.observe_text_edit_update(&v);
         self.observe_self_profile_update(&v);
         self.note_recipient_update(&v);

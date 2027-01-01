@@ -510,7 +510,10 @@ impl Command {
                 | Self::RequestPollStop { .. }
                 | Self::ConfirmPollStop { .. }
                 | Self::CloudDraft(
-                    cloud_draft::Command::Review { .. } | cloud_draft::Command::Copy { .. }
+                    cloud_draft::Command::Review { .. }
+                        | cloud_draft::Command::Copy { .. }
+                        | cloud_draft::Command::ReviewQueue { .. }
+                        | cloud_draft::Command::ConfirmQueue { .. }
                 )
                 | Self::InspectChatOrganization { .. }
                 | Self::ChangeChatOrganization { .. }
@@ -570,7 +573,10 @@ impl Command {
                         | group_info::Command::Confirm { .. }
                 )
                 | Self::CloudDraft(
-                    cloud_draft::Command::Review { .. } | cloud_draft::Command::Copy { .. }
+                    cloud_draft::Command::Review { .. }
+                        | cloud_draft::Command::Copy { .. }
+                        | cloud_draft::Command::ReviewQueue { .. }
+                        | cloud_draft::Command::ConfirmQueue { .. }
                 )
                 | Self::InspectChatOrganization { .. }
                 | Self::ChangeChatOrganization { .. }

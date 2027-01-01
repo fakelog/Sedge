@@ -353,3 +353,354 @@ fn own_saved_messages_draft_is_readable_without_enabling_content_receipts() {
     assert_eq!(copied(&s).unwrap().text, "Own synthetic note");
     assert!(s.next_native_request().is_none());
 }
+
+const LOCAL: &str = "Synthetic planning note\nKeep this local copy";
+fn queue_draft(text: &str) -> Value {
+    let mut d = draft(text);
+    d["content"]["link_preview_options"] = json!({"@type":"linkPreviewOptions","is_disabled":true,"url":"","force_small_media":false,"force_large_media":false,"show_above_text":false});
+    d
+}
+fn queue_outcome(s: &State) -> Option<&crate::cloud_draft::QueueOutcome> {
+    s.events.iter().rev().find_map(|e| match e {
+        Event::CloudDraft(E::QueueSettled { outcome, .. }) => Some(outcome),
+        _ => None,
+    })
+}
+fn empty_review(s: &mut State, g: u64) -> Permit {
+    let p = review(s, g);
+    let q = get(s);
+    wire_reply(s, &q, chat(None));
+    assert!(s.events.iter().any(
+        |e| matches!(e,Event::CloudDraft(E::Ready{generation,draft:None,..})if *generation==g)
+    ));
+    p
+}
+fn prepare_queue(s: &mut State, g: u64, p: &Permit, text: &str) {
+    s.command(Command::CloudDraft(C::ReviewQueue {
+        chat: CHAT,
+        generation: g,
+        permit: p.clone(),
+        text: text.into(),
+    }));
+}
+fn confirm_queue(s: &mut State, g: u64, p: &Permit) {
+    s.command(Command::CloudDraft(C::ConfirmQueue {
+        chat: CHAT,
+        generation: g,
+        permit: p.clone(),
+    }));
+}
+fn read_entities(s: &mut State, text: &str, result: Value) {
+    let q = s.next_native_request().expect("text entities");
+    assert_eq!(
+        q,
+        json!({"@type":"getTextEntities","text":text,"@extra":q["@extra"]})
+    );
+    wire_reply(s, &q, result);
+}
+fn plain() -> Value {
+    json!({"@type":"textEntities","entities":[]})
+}
+fn read_markdown(s: &mut State, result: Value) {
+    let q = s.next_native_request().expect("markdown option");
+    assert_eq!(
+        q,
+        json!({"@type":"getOption","name":"always_parse_markdown","@extra":q["@extra"]})
+    );
+    wire_reply(s, &q, result);
+}
+fn md_off() -> Value {
+    json!({"@type":"optionValueBoolean","value":false})
+}
+fn review_queue(s: &mut State, g: u64) -> Permit {
+    let p = empty_review(s, g);
+    prepare_queue(s, g, &p, LOCAL);
+    read_entities(s, LOCAL, plain());
+    read_markdown(s, json!({"@type":"optionValueEmpty"}));
+    let q = get(s);
+    wire_reply(s, &q, chat(None));
+    assert!(s.events.iter().any(|e|matches!(e,Event::CloudDraft(E::QueueReady{generation,text,..})if *generation==g&&text==LOCAL)));
+    assert!(s.next_native_request().is_none());
+    p
+}
+fn queued_queue(s: &mut State) -> Permit {
+    let p = review_queue(s, 1);
+    confirm_queue(s, 1, &p);
+    read_markdown(s, md_off());
+    let q = get(s);
+    wire_reply(s, &q, chat(None));
+    p
+}
+fn physical_queue(s: &mut State) -> Value {
+    let q = s.next_native_request().expect("sole explicit queue write");
+    assert_eq!(kind(&q), "setChatDraftMessage");
+    assert_eq!(q["chat_id"], CHAT);
+    assert!(q.get("topic_id").is_some_and(Value::is_null));
+    let d = &q["draft_message"];
+    assert_eq!(d["date"], 0);
+    assert!(
+        d.get("reply_to").is_some_and(Value::is_null)
+            && d.get("suggested_post_info").is_some_and(Value::is_null)
+    );
+    assert_eq!(d["effect_id"], "0");
+    assert_eq!(d["content"]["text"]["text"], LOCAL);
+    assert_eq!(d["content"]["text"]["entities"], json!([]));
+    assert_eq!(d["content"]["link_preview_options"]["is_disabled"], true);
+    assert!(s.next_native_request().is_none());
+    q
+}
+#[test]
+fn cloud_queue_explicit_create_only_native_acceptance_requires_distinct_review_and_current_readback()
+ {
+    use crate::cloud_draft::QueueOutcome as O;
+    let mut s = setup();
+    let p = review_queue(&mut s, 1);
+    assert!(queue_outcome(&s).is_none());
+    confirm_queue(&mut s, 1, &p);
+    assert_eq!(kind(&s.requests[0]), "getOption");
+    read_markdown(&mut s, md_off());
+    let q = get(&mut s);
+    wire_reply(&mut s, &q, chat(None));
+    let write = physical_queue(&mut s);
+    assert!(queue_outcome(&s).is_none());
+    update(&mut s, CHAT + 1, queue_draft("Other chat"));
+    update(&mut s, CHAT, queue_draft(LOCAL));
+    s.consume(json!({"@type":"ok","@extra":"999999"}));
+    assert!(queue_outcome(&s).is_none());
+    wire_reply(&mut s, &write, json!({"@type":"ok"}));
+    assert!(
+        queue_outcome(&s).is_none(),
+        "native acceptance alone is insufficient"
+    );
+    let q = get(&mut s);
+    wire_reply(&mut s, &q, chat(Some(queue_draft(LOCAL))));
+    assert_eq!(queue_outcome(&s), Some(&O::NativeAccepted));
+    assert!(!p.active());
+    assert!(s.next_native_request().is_none());
+    confirm_queue(&mut s, 1, &p);
+    assert!(s.next_native_request().is_none());
+}
+#[test]
+fn cloud_queue_never_replaces_known_nonempty_or_newer_draft_during_any_prefight() {
+    use crate::cloud_draft::QueueOutcome as O;
+    for stage in 0..4 {
+        let mut s = setup();
+        let p = if stage == 0 {
+            let p = review_text(&mut s);
+            prepare_queue(&mut s, 1, &p, LOCAL);
+            assert!(failed(&s) && s.next_native_request().is_none());
+            continue;
+        } else if stage == 1 {
+            let p = empty_review(&mut s, 1);
+            prepare_queue(&mut s, 1, &p, LOCAL);
+            read_entities(&mut s, LOCAL, plain());
+            read_markdown(&mut s, md_off());
+            p
+        } else {
+            let p = review_queue(&mut s, 1);
+            confirm_queue(&mut s, 1, &p);
+            read_markdown(&mut s, md_off());
+            p
+        };
+        let q = get(&mut s);
+        wire_reply(
+            &mut s,
+            &q,
+            chat(if stage == 3 {
+                None
+            } else {
+                Some(draft("New native draft"))
+            }),
+        );
+        if stage == 3 {
+            update(&mut s, CHAT, draft("Newer native draft before wire"));
+        }
+        assert!(
+            matches!(queue_outcome(&s), Some(O::Rejected(_))),
+            "stage {stage}"
+        );
+        assert!(!p.active() && s.next_native_request().is_none());
+    }
+}
+#[test]
+fn cloud_queue_plain_text_validation_and_native_entity_markdown_gates_refuse_transformations() {
+    use crate::cloud_draft::{QueueOutcome as O, valid_queue_text};
+    for invalid in [
+        "a\tb",
+        "a\rb",
+        "a\u{2028}b",
+        "a\u{030a}",
+        "a\u{0333}",
+        "a\u{033f}",
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "  ",
+        "\u{2800}",
+    ] {
+        assert!(!valid_queue_text(invalid));
+        let mut s = setup();
+        let p = empty_review(&mut s, 1);
+        prepare_queue(&mut s, 1, &p, invalid);
+        assert!(failed(&s) && s.next_native_request().is_none());
+    }
+    for variant in 0..4 {
+        let mut s = setup();
+        let p = empty_review(&mut s, 1);
+        prepare_queue(&mut s, 1, &p, LOCAL);
+        if variant == 0 {
+            read_entities(
+                &mut s,
+                LOCAL,
+                json!({"@type":"textEntities","entities":[{"@type":"textEntity","offset":0,"length":3,"type":{"@type":"textEntityTypeUrl"}}]}),
+            );
+        } else {
+            read_entities(&mut s, LOCAL, plain());
+            read_markdown(
+                &mut s,
+                if variant == 1 {
+                    json!({"@type":"optionValueBoolean","value":true})
+                } else if variant == 2 {
+                    json!({"@type":"optionValueBoolean","value":"false"})
+                } else {
+                    json!({"@type":"error","code":400})
+                },
+            );
+        }
+        assert!(
+            matches!(queue_outcome(&s), Some(O::Rejected(_)))
+                && !p.active()
+                && s.next_native_request().is_none()
+        );
+    }
+    let mut s = setup();
+    let p = queued_queue(&mut s);
+    s.consume(json!({"@type":"updateOption","name":"always_parse_markdown","value":{"@type":"optionValueBoolean","value":true}}));
+    assert!(
+        matches!(queue_outcome(&s), Some(O::Rejected(_)))
+            && !p.active()
+            && s.next_native_request().is_none()
+    );
+}
+#[test]
+fn cloud_queue_transport_envelope_must_be_owned_exact_and_unrevoked() {
+    use crate::cloud_draft::QueueOutcome as O;
+    for variant in 0..7 {
+        let mut s = setup();
+        let p = queued_queue(&mut s);
+        let idx = s
+            .requests
+            .iter()
+            .position(|v| kind(v) == "setChatDraftMessage")
+            .unwrap();
+        match variant{0=>s.requests[idx]["chat_id"]=json!(CHAT+1),1=>s.requests[idx]["topic_id"]=json!({"@type":"messageTopicForum","forum_topic_id":2}),2=>s.requests[idx]["draft_message"]=Value::Null,3=>s.requests[idx]["draft_message"]["content"]["text"]["text"]=json!("Other text"),4=>s.requests[idx]["draft_message"]["content"]["link_preview_options"]["is_disabled"]=json!(false),5=>p.revoke(),_=>s.consume(json!({"@type":"updateConnectionState","state":{"@type":"connectionStateConnecting"}}))};
+        assert!(s.next_native_request().is_none());
+        assert!(
+            matches!(queue_outcome(&s), Some(O::Rejected(_))),
+            "variant {variant}"
+        );
+        assert!(!p.active());
+    }
+    let mut s = setup();
+    assert!(!s.allow_cloud_draft_dispatch(&json!({"@type":"setChatDraftMessage","chat_id":CHAT,"topic_id":null,"draft_message":queue_draft(LOCAL)})));
+}
+#[test]
+fn cloud_queue_ack_mismatch_or_ambiguous_native_outcome_latches_uploads_until_session_close() {
+    use crate::cloud_draft::QueueOutcome as O;
+    for variant in 0..5 {
+        let mut s = setup();
+        let p = queued_queue(&mut s);
+        let write = physical_queue(&mut s);
+        if variant == 4 {
+            wire_reply(&mut s, &write, json!({"@type":"error","code":500}));
+        } else if variant == 3 {
+            update(&mut s, CHAT, queue_draft("Conflicting draft"));
+            wire_reply(&mut s, &write, json!({"@type":"ok"}));
+        } else {
+            wire_reply(&mut s, &write, json!({"@type":"ok"}));
+            let q = get(&mut s);
+            let d = match variant {
+                0 => Some(queue_draft("Changed text")),
+                1 => None,
+                _ => Some(draft(LOCAL)),
+            };
+            wire_reply(&mut s, &q, chat(d));
+        }
+        assert!(
+            matches!(queue_outcome(&s), Some(O::Unverified(_))),
+            "variant {variant}"
+        );
+        assert!(!p.active() && s.next_native_request().is_none());
+        let p = empty_review(&mut s, 2);
+        prepare_queue(&mut s, 2, &p, LOCAL);
+        assert!(
+            matches!(queue_outcome(&s), Some(O::Rejected(_))) && s.next_native_request().is_none()
+        );
+    }
+}
+#[test]
+fn cloud_queue_pre_wire_dismiss_is_final_post_wire_dismiss_keeps_native_owner() {
+    use crate::cloud_draft::QueueOutcome as O;
+    let mut s = setup();
+    let p = queued_queue(&mut s);
+    p.revoke();
+    s.command(Command::CloudDraft(C::Dismiss { generation: 1 }));
+    assert!(s.next_native_request().is_none());
+    let mut s = setup();
+    let p = queued_queue(&mut s);
+    let q = physical_queue(&mut s);
+    p.revoke();
+    s.command(Command::CloudDraft(C::Dismiss { generation: 1 }));
+    assert!(s.next_native_request().is_none());
+    assert!(s.cloud_queue.busy());
+    wire_reply(&mut s, &q, json!({"@type":"ok"}));
+    let q = get(&mut s);
+    wire_reply(&mut s, &q, chat(Some(queue_draft(LOCAL))));
+    assert_eq!(queue_outcome(&s), Some(&O::NativeAccepted));
+    assert!(!s.cloud_queue.busy() && s.next_native_request().is_none());
+}
+#[test]
+fn cloud_draft_update_with_valid_native_position_revokes_stale_copy_without_replacing_last_message_preview()
+ {
+    let mut s = setup();
+    let mut c = chat(None);
+    c["positions"] = json!([{"@type":"chatPosition","list":{"@type":"chatListMain"},"order":"10","is_pinned":false}]);
+    c["last_message"] = raw(CHAT, 10, "Stable previous message");
+    c["last_message"]["content"]["text"]["entities"] = json!([]);
+    s.consume(json!({"@type":"updateNewChat","chat":c}));
+    let mut other = chat(None);
+    other["id"] = json!(43);
+    other["positions"] = json!([{"@type":"chatPosition","list":{"@type":"chatListMain"},"order":"20","is_pinned":false}]);
+    s.consume(json!({"@type":"updateNewChat","chat":other}));
+    s.publish_chats();
+    assert!(
+        s.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Chats(rows) => Some(rows),
+                _ => None,
+            })
+            .is_some_and(
+                |rows| rows.iter().map(|r| r.id).collect::<Vec<_>>() == [43, CHAT]
+                    && rows[1].last_message == "Stable previous message"
+            )
+    );
+    let p = review_text(&mut s);
+    copy(&mut s, &p, 1);
+    s.consume(json!({"@type":"updateChatDraftMessage","chat_id":CHAT,"draft_message":draft("Stale native draft text"),"positions":[{"@type":"chatPosition","list":{"@type":"chatListMain"},"order":"30","is_pinned":false}]}));
+    s.publish_chats();
+    assert!(
+        s.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Chats(rows) => Some(rows),
+                _ => None,
+            })
+            .is_some_and(
+                |rows| rows.iter().map(|r| r.id).collect::<Vec<_>>() == [CHAT, 43]
+                    && rows[0].last_message == "Stable previous message"
+            )
+    );
+    assert!(!p.active() && copied(&s).is_none() && s.next_native_request().is_none());
+}

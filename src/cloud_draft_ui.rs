@@ -1,4 +1,4 @@
-//! Explicit native draft review and local-only copy into an empty composer.
+//! Explicit native draft review, local-only copy, and create-only native queue.
 use crate::desktop::Desktop;
 use gpui_kit::{
     component::{
@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use telegram_core::{
     Command,
-    cloud_draft::{Command as C, Event as E, Permit, TextDraft},
+    cloud_draft::{Command as C, Event as E, Permit, QueueOutcome, TextDraft, valid_queue_text},
 };
 #[derive(Default)]
 pub(crate) struct CloudDraftUi {
@@ -39,6 +39,10 @@ enum Phase {
     Loading,
     Ready(Option<TextDraft>),
     Checking(TextDraft),
+    QueuePreparing(String),
+    QueueReview(String),
+    QueueSubmitting(String),
+    QueueFinished(QueueOutcome),
     Failed(String),
 }
 impl Desktop {
@@ -91,6 +95,42 @@ impl Desktop {
             && !self.message_tools.intents.contains_key(&id)
             && self.private_drafts.permits_cloud_copy(id)
             && self.rich.spans(id, "").is_ok_and(|s| s.is_empty())
+    }
+    fn cloud_queue_text(&self, r: &Review, cx: &App) -> Option<String> {
+        let id = r.chat;
+        let text = self.conversation.draft(id);
+        (r.revision != u64::MAX
+            && self.conversation.revision(id) == r.revision
+            && self.composer.read(cx).value().as_ref() == text
+            && !self.composer.read(cx).is_composing()
+            && !self.conversation.is_sending(id)
+            && !self.message_tools.intents.contains_key(&id)
+            && self.rich.spans(id, text).is_ok_and(|s| s.is_empty())
+            && valid_queue_text(text))
+        .then(|| text.to_owned())
+    }
+    pub(crate) fn reconcile_cloud_queue_text(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.cloud_draft.current.as_ref() else {
+            return;
+        };
+        let (text, submitting) = match &r.phase {
+            Phase::QueuePreparing(t) | Phase::QueueReview(t) => (t, false),
+            Phase::QueueSubmitting(t) => (t, true),
+            _ => return,
+        };
+        if self.cloud_queue_text(r, cx).as_ref() != Some(text) {
+            let g = r.g;
+            r.permit.revoke();
+            let _ = self.command(Command::CloudDraft(C::Dismiss { generation: g }), cx);
+            self.cloud_draft.current.as_mut().unwrap().phase = Phase::QueueFinished(
+                if submitting {
+                    QueueOutcome::Unverified("Local input changed. If TDLib already accepted the request, it may still synchronize. Sedge will not retry.".into())
+                } else {
+                    QueueOutcome::Rejected("Local input changed. Nothing was queued.".into())
+                },
+            );
+            cx.notify();
+        }
     }
     #[cfg(all(test, feature = "ui-tests"))]
     pub(crate) fn cloud_draft_preview_fixture(&self) -> Option<Entity<TextareaState>> {
@@ -190,6 +230,7 @@ impl Desktop {
         }
     }
     pub(crate) fn reconcile_cloud_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.reconcile_cloud_queue_text(cx);
         if self.cloud_draft.active()
             && (!w.has_active_dialog(cx)
                 || w.has_active_sheet(cx)
@@ -224,6 +265,72 @@ impl Desktop {
             cx,
         ) {
             self.cloud_draft.current.as_mut().unwrap().phase = Phase::Checking(draft);
+            cx.notify();
+        }
+    }
+    fn review_cloud_queue(&mut self, g: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.has_active_dialog(cx) || w.has_active_sheet(cx) {
+            return;
+        }
+        let Some(r) = self.cloud_draft.current.as_ref().filter(|r| {
+            r.g == g
+                && r.permit.active()
+                && self.cloud_base(r, w, cx)
+                && matches!(r.phase, Phase::Ready(None))
+        }) else {
+            return;
+        };
+        let Some(text) = self.cloud_queue_text(r, cx) else {
+            return;
+        };
+        let chat = r.chat;
+        let permit = r.permit.clone();
+        if self.command(
+            Command::CloudDraft(C::ReviewQueue {
+                chat,
+                generation: g,
+                permit,
+                text: text.clone(),
+            }),
+            cx,
+        ) {
+            self.cloud_draft.current.as_mut().unwrap().phase = Phase::QueuePreparing(text);
+            cx.notify();
+        }
+    }
+    fn confirm_cloud_queue(&mut self, g: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.has_active_dialog(cx) || w.has_active_sheet(cx) {
+            return;
+        }
+        let Some(r) = self
+            .cloud_draft
+            .current
+            .as_ref()
+            .filter(|r| r.g == g && r.permit.active() && self.cloud_base(r, w, cx))
+        else {
+            return;
+        };
+        let Phase::QueueReview(text) = &r.phase else {
+            return;
+        };
+        if self.cloud_queue_text(r, cx).as_ref() != Some(text)
+            || !r
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.read(cx).value().as_ref() == text.as_str())
+        {
+            return;
+        }
+        let (chat, permit, text) = (r.chat, r.permit.clone(), text.clone());
+        if self.command(
+            Command::CloudDraft(C::ConfirmQueue {
+                chat,
+                generation: g,
+                permit,
+            }),
+            cx,
+        ) {
+            self.cloud_draft.current.as_mut().unwrap().phase = Phase::QueueSubmitting(text);
             cx.notify();
         }
     }
@@ -303,6 +410,49 @@ impl Desktop {
                 self.dismiss_cloud_draft(g, w, cx, true);
                 self.focus_conversation(chat, w, cx);
             }
+            E::QueueReady { text, .. } if matches!(&r.phase,Phase::QueuePreparing(expected) if expected==&text) =>
+            {
+                if !r.permit.active() || self.cloud_queue_text(r, cx).as_ref() != Some(&text) {
+                    r.permit.revoke();
+                    let _ = self.command(Command::CloudDraft(C::Dismiss { generation: g }), cx);
+                    self.cloud_draft.current.as_mut().unwrap().phase = Phase::QueueFinished(
+                        QueueOutcome::Rejected("Local input changed. Nothing was queued.".into()),
+                    );
+                    cx.notify();
+                    return;
+                }
+                let preview = cx.new(|cx| TextareaState::new(w, cx).auto_grow(2, 4));
+                preview.update(cx, |p, cx| p.set_value(text.clone(), w, cx));
+                if preview.read(cx).value().as_ref() != text.as_str() {
+                    r.permit.revoke();
+                    let _ = self.command(Command::CloudDraft(C::Dismiss { generation: g }), cx);
+                    self.cloud_draft.current.as_mut().unwrap().phase =
+                        Phase::QueueFinished(QueueOutcome::Rejected(
+                            "Could not display exact local text. Nothing was queued.".into(),
+                        ));
+                } else {
+                    let r = self.cloud_draft.current.as_mut().unwrap();
+                    r.preview = Some(preview);
+                    r.phase = Phase::QueueReview(text);
+                }
+            }
+            E::QueueSettled { mut outcome, .. }
+                if matches!(
+                    r.phase,
+                    Phase::QueuePreparing(_) | Phase::QueueReview(_) | Phase::QueueSubmitting(_)
+                ) =>
+            {
+                if outcome == QueueOutcome::NativeAccepted
+                    && !matches!(r.phase, Phase::QueueSubmitting(_))
+                {
+                    outcome = QueueOutcome::Unverified(
+                        "The native queue result could not be verified.".into(),
+                    );
+                }
+                let r = self.cloud_draft.current.as_mut().unwrap();
+                r.preview = None;
+                r.phase = Phase::QueueFinished(outcome);
+            }
             E::Failed { reason, .. } => {
                 self.cloud_draft.current.as_mut().unwrap().phase = Phase::Failed(reason);
             }
@@ -331,6 +481,10 @@ impl Render for Panel {
             .min_w_0()
             .child(div().font_semibold().child(r.title.clone()));
         let can_copy = r.permit.active() && ui.cloud_base(r, w, cx) && ui.cloud_empty(r, cx);
+        let local = ui.cloud_queue_text(r, cx);
+        let can_review_queue = r.permit.active() && ui.cloud_base(r, w, cx) && local.is_some();
+        let can_queue = can_review_queue
+            && matches!(&r.phase,Phase::QueueReview(expected) if local.as_ref()==Some(expected));
         match &r.phase {
             Phase::Loading => {
                 body = body.child(
@@ -343,8 +497,44 @@ impl Render for Panel {
                 body = body.child(
                     div()
                         .text_sm()
-                        .child("No draft is available in Telegram's current native chat state."),
-                )
+                        .child("Telegram's current native draft is empty."),
+                );
+                if can_review_queue {
+                    body=body.child(div().text_sm().text_color(cx.theme().muted_foreground).child("Review the current local composer before queuing a new cloud draft."));
+                } else {
+                    body=body.child(div().text_sm().text_color(cx.theme().muted_foreground).child("To queue a new draft, type supported plain text in the local composer and reopen this review."));
+                }
+            }
+            Phase::QueuePreparing(_) => {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .child("Checking native text compatibility and the empty draft…"),
+                );
+            }
+            Phase::QueueReview(_) | Phase::QueueSubmitting(_) => {
+                body=body.child(div().text_sm().font_semibold().child("Current native draft: empty"))
+                    .child(div().text_sm().font_semibold().child("Local text to queue"))
+                    .when_some(r.preview.as_ref(),|v,preview|v.child(div().id("cloud-queue-text").test_support().w_full().min_w_0().child(Textarea::new(preview).readonly(true).aria_label("Exact local draft to queue, read-only"))))
+                    .child(div().text_sm().child("Queues this text to Telegram, not a message. An unseen draft changed on another device can still be overwritten. Server sync is not confirmed. Your local composer stays unchanged."));
+                if matches!(r.phase, Phase::QueueSubmitting(_)) {
+                    body = body.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Waiting for native acceptance and current draft readback…"),
+                    );
+                }
+            }
+            Phase::QueueFinished(outcome) => {
+                let reason=match outcome {QueueOutcome::NativeAccepted=>"TDLib accepted the draft for synchronization and its current native text matches. Server sync is not confirmed. Your local composer is unchanged.".to_owned(),QueueOutcome::Rejected(reason)|QueueOutcome::Unverified(reason)=>reason.clone()};
+                body = body.child(
+                    div()
+                        .id("cloud-queue-result")
+                        .test_support()
+                        .text_sm()
+                        .child(reason),
+                );
             }
             Phase::Failed(reason) => body = body.child(div().text_sm().child(reason.clone())),
             Phase::Ready(Some(d)) | Phase::Checking(d) => {
@@ -357,7 +547,7 @@ impl Render for Panel {
                         .child(Textarea::new(preview).readonly(true).aria_label("Native cloud draft, read-only"))))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Copies text to this device's composer only. Your cloud draft stays unchanged; Sedge sends with link previews disabled."));
                 if !can_copy {
-                    body=body.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Copy requires an unchanged, empty composer and no retained device draft."));
+                    body=body.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Copy requires an unchanged, empty composer and no retained device draft. Existing native drafts cannot be replaced here."));
                 }
                 if matches!(r.phase, Phase::Checking(_)) {
                     body = body.child(div().text_sm().child("Rechecking the native draft…"));
@@ -366,6 +556,8 @@ impl Render for Panel {
         }
         let close = owner.downgrade();
         let copy = owner.downgrade();
+        let review_queue = owner.downgrade();
+        let confirm_queue = owner.downgrade();
         let footer = h_flex()
             .gap_2()
             .justify_end()
@@ -378,6 +570,32 @@ impl Render for Panel {
                         let _ = close.update(cx, |ui, cx| ui.dismiss_cloud_draft(g, w, cx, true));
                     }),
             )
+            .when(
+                matches!(r.phase, Phase::Ready(None)) && can_review_queue,
+                |v| {
+                    v.child(
+                        Button::new("review-cloud-queue")
+                            .primary()
+                            .label("Review local text…")
+                            .on_click(move |_, w, cx| {
+                                let _ = review_queue
+                                    .update(cx, |ui, cx| ui.review_cloud_queue(g, w, cx));
+                            }),
+                    )
+                },
+            )
+            .when(matches!(r.phase, Phase::QueueReview(_)), |v| {
+                v.child(
+                    Button::new("confirm-cloud-queue")
+                        .primary()
+                        .label("Queue cloud draft")
+                        .disabled(!can_queue)
+                        .on_click(move |_, w, cx| {
+                            let _ =
+                                confirm_queue.update(cx, |ui, cx| ui.confirm_cloud_queue(g, w, cx));
+                        }),
+                )
+            })
             .when(matches!(r.phase, Phase::Ready(Some(_))), |v| {
                 v.child(
                     Button::new("copy-cloud-draft")

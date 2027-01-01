@@ -12803,3 +12803,6 @@ mod chat_mute_visual;
 mod cloud_draft_ui_tests;
 #[path = "cloud_draft_visual.rs"]
 mod cloud_draft_visual;
+
+#[path = "cloud_queue_visual.rs"]
+mod cloud_queue_visual;

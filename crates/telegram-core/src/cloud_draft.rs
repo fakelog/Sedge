@@ -1,5 +1,5 @@
 //! Explicit copying of one ordinary native text draft to local input.
-//! No remote draft setter or send/open/read operation belongs to this feature.
+//! The separate create-only queue path never sends or clears a message.
 pub use crate::group_creation::Permit;
 use serde_json::{Value, json};
 #[derive(Clone, PartialEq, Eq)]
@@ -93,6 +93,33 @@ pub(crate) fn parse(v: &Value) -> Result<Option<TextDraft>, &'static str> {
     }
     Ok(Some(draft))
 }
+/// Signed TDLib clean_input_string would replace tabs, remove certain
+/// controls/combining marks or normalize consecutive directional marks.
+/// The deliberately bounded queue refuses these instead of changing text.
+pub fn valid_queue_text(text: &str) -> bool {
+    TextDraft {
+        text: text.to_owned(),
+        date: 1,
+        previews_disabled: true,
+    }
+    .valid()
+        && text.chars().any(|c| c.is_alphanumeric())
+        && !text.chars().any(|c| {
+            matches!(
+                c,
+                '\t' | '\u{2028}'
+                    ..='\u{202e}' | '\u{200e}' | '\u{200f}' | '\u{0333}' | '\u{033f}' | '\u{030a}'
+            )
+        })
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueOutcome {
+    /// TDLib accepted local state and current native draft matches. The
+    /// delayed messages.saveDraft server result is not exposed to clients.
+    NativeAccepted,
+    Rejected(String),
+    Unverified(String),
+}
 pub enum Command {
     Review {
         chat: i64,
@@ -100,6 +127,17 @@ pub enum Command {
         permit: Permit,
     },
     Copy {
+        chat: i64,
+        generation: u64,
+        permit: Permit,
+    },
+    ReviewQueue {
+        chat: i64,
+        generation: u64,
+        permit: Permit,
+        text: String,
+    },
+    ConfirmQueue {
         chat: i64,
         generation: u64,
         permit: Permit,
@@ -120,6 +158,16 @@ pub enum Event {
         generation: u64,
         draft: TextDraft,
     },
+    QueueReady {
+        chat: i64,
+        generation: u64,
+        text: String,
+    },
+    QueueSettled {
+        chat: i64,
+        generation: u64,
+        outcome: QueueOutcome,
+    },
     Failed {
         chat: i64,
         generation: u64,
@@ -133,6 +181,12 @@ impl Event {
                 chat, generation, ..
             }
             | Self::Copy {
+                chat, generation, ..
+            }
+            | Self::QueueReady {
+                chat, generation, ..
+            }
+            | Self::QueueSettled {
                 chat, generation, ..
             }
             | Self::Failed {

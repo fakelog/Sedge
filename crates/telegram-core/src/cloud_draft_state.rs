@@ -1,5 +1,5 @@
 //! One explicit selected-chat native draft read, then one correlated re-read
-//! before a local-only copy. The actor never publishes or clears native drafts.
+//! before a local-only copy. The separate queue actor holds native writes.
 use super::{Request, State, kind};
 use crate::{
     AuthStage, Event,
@@ -46,7 +46,7 @@ impl CloudDraft {
     }
 }
 impl State {
-    fn cloud_context(
+    pub(super) fn cloud_context(
         &self,
         chat: i64,
     ) -> Option<(u64, i64, DeliveryTarget, BasicDeliveryAuthority)> {
@@ -116,6 +116,7 @@ impl State {
     }
     pub(super) fn cloud_draft_command(&mut self, c: C) {
         self.recheck_cloud_draft();
+        self.recheck_cloud_queue();
         match c {
             C::Review {
                 chat,
@@ -190,7 +191,46 @@ impl State {
                     json!({"@type":"getChat","chat_id":chat}),
                 );
             }
+            C::ReviewQueue {
+                chat,
+                generation: g,
+                permit,
+                text,
+            } => {
+                let Some(f) = self.cloud_draft.flow.as_ref().filter(|f| {
+                    f.op.chat == chat
+                        && f.op.g == g
+                        && f.op.phase == Phase::Review
+                        && f.draft.is_none()
+                        && f.permit.same(&permit)
+                        && self.cloud_current(f)
+                }) else {
+                    self.cloud_fail(chat, g, "A current native empty-draft review is required.");
+                    return;
+                };
+                if !crate::cloud_draft::valid_queue_text(&text) {
+                    self.cloud_fail(
+                        chat,
+                        g,
+                        "This local text cannot be queued without normalization.",
+                    );
+                    return;
+                }
+                // Transfer the exact still-active empty-native review permit
+                // without revoking it. All later writes belong to the queue actor.
+                let _ = f;
+                self.cloud_draft.flow.take();
+                self.events
+                    .retain(|e| !matches!(e,Event::CloudDraft(v) if v.scope()==(chat,g)));
+                self.begin_cloud_queue(chat, g, permit, text);
+            }
+            C::ConfirmQueue {
+                chat,
+                generation: g,
+                permit,
+            } => self.confirm_cloud_queue(chat, g, permit),
             C::Dismiss { generation: g } => {
+                self.dismiss_cloud_queue(g);
                 if self.cloud_draft.flow.as_ref().is_some_and(|f| f.op.g == g) {
                     self.close_cloud_draft(None);
                 }
@@ -200,7 +240,10 @@ impl State {
         }
     }
     pub(super) fn allow_cloud_draft_dispatch(&mut self, raw: &Value) -> bool {
-        // Remote draft mutation has no owner in Sedge, even if an arbitrary
+        if self.cloud_queue_owns(raw) {
+            return self.allow_cloud_queue_dispatch(raw);
+        }
+        // Unowned remote draft mutation is denied, even if an arbitrary
         // native envelope somehow reaches the queue.
         if kind(raw) == "setChatDraftMessage" {
             return false;

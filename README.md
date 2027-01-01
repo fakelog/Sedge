@@ -284,8 +284,9 @@ restart reconciliation have not been qualified.
   A normal close retains it; opting out or confirmed sign-out removes the
   active saved file. Existing memory drafts are saved only after a new edit.
   Replies, edits, attachment captions and all comment drafts are excluded.
-  Sedge never publishes these drafts to Telegram. In an explicitly open
-  ordinary writable private/group chat or Saved Messages, **Chat actions → Cloud draft** can review
+  Device retention never automatically publishes drafts to Telegram. In an
+  explicitly open ordinary writable private/group chat or Saved Messages,
+  **Chat actions → Cloud draft** can review
   current native plain text and copy it into an unchanged empty memory composer
   after a second matching native read, only if no saved device copy exists.
   Reply, formatting, effects, suggested posts, media and customized previews
@@ -293,7 +294,14 @@ restart reconciliation have not been qualified.
   this action; ordinary text sends use native `clear_draft: false`, which leaves
   nonlocal text drafts intact under signed TDLib 1.8.66's send path. Sedge does
   not promise independent server refresh, and authenticated acceptance is
-  NOT_RUN. Cloud saving/synchronization is not implemented.
+  NOT_RUN. When the current native draft is empty, a separate review can queue
+  exact supported plain local text for Telegram synchronization without changing
+  the composer. Known nonempty drafts are never replaced here; TDLib's cached
+  preflight has no server CAS, so an unseen concurrent device draft may still
+  be overwritten. The signed setter acknowledges local TDLib state and queues
+  asynchronous server saving, not a server acknowledgment. Sedge verifies the
+  current native text and does not automatically retry. Authenticated queue
+  acceptance is NOT_RUN; replacement and automatic cloud sync are unsupported.
   The key lives with the profile; deletion is not secure erasure of backups
   or encrypted remnants of an interrupted write.
 - Forums: verified forum supergroups expose a searchable, paginated topic

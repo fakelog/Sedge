@@ -138,11 +138,14 @@ not supported by this path. Authenticated callback and external bot behavior
 are NOT_RUN. Other integrated areas:
 forum topic browsing and explicit scoped plain-text sending with independent
 drafts and exact delivery correlation, opt-in encrypted device-only ordinary
-chat/topic draft retention (no cloud publication), explicit ordinary-chat native
-plain draft preview and matching re-read before local copy into an unchanged
-empty composer without a retained device copy (no cloud write, clear, automatic
-send or independent server refresh; formatting, replies, media and customized
-preview excluded; authenticated NOT_RUN), existing regular/quiz poll voting and
+chat/topic draft retention (no automatic cloud publication), explicit ordinary-chat
+native plain draft preview and matching re-read before local copy into an
+unchanged empty composer without a retained device copy, plus independently
+reviewed create-only queue of exact plain local text when the native draft is
+empty (native acceptance/readback, not server confirmation or CAS; no known
+replacement, send, automatic retry, local clearing or authenticated acceptance;
+formatting, replies, media and customized previews excluded), existing
+regular/quiz poll voting and
 reviewed plain regular/quiz creation and explicit native-permission-reviewed
 poll closure with server-authoritative results, three reviewed
 simple account privacy policies

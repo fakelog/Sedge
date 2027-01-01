@@ -314,3 +314,260 @@ fn compact_large_cloud_draft_review_keeps_text_region_and_copy_controls_inside_w
     );
     assert!(rx.try_recv().is_err());
 }
+
+fn empty_preview(app: &Entity<Desktop>, v: &mut VisualTestContext, g: u64) {
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(
+                Event::CloudDraft(E::Ready {
+                    chat: 11,
+                    generation: g,
+                    draft: None,
+                }),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+    });
+}
+fn prepare_ui_queue(
+    app: &Entity<Desktop>,
+    v: &mut VisualTestContext,
+    rx: &async_channel::Receiver<Command>,
+    text: &str,
+) -> (u64, Permit) {
+    v.simulate_input(text);
+    let (g, p) = open(app, v, rx);
+    empty_preview(app, v, g);
+    v.update(|w, cx| {
+        assert!(w.find("review-cloud-queue").visible());
+        assert!(w.try_find("confirm-cloud-queue").is_none());
+        w.click("review-cloud-queue", cx);
+        w.render_frame(cx);
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::ReviewQueue{chat:11,generation,text:t,..}))if generation==g&&t==text)
+    );
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(
+                Event::CloudDraft(E::QueueReady {
+                    chat: 11,
+                    generation: g,
+                    text: text.into(),
+                }),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+        assert!(w.find("confirm-cloud-queue").visible());
+        assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), text);
+    });
+    (g, p)
+}
+#[gpui_kit::test]
+fn native_cloud_queue_ui_distinct_create_only_review_leaves_local_text_and_no_send(
+    cx: &mut TestAppContext,
+) {
+    use telegram_core::cloud_draft::QueueOutcome as O;
+    let (app, mut v, rx) = active(cx);
+    v.update(|w, cx| app.update(cx, |ui, cx| ui.receive(status(vec![]), w, cx)));
+    let text = "Synthetic local plan";
+    let (g, p) = prepare_ui_queue(&app, &mut v, &rx, text);
+    assert!(rx.try_recv().is_err());
+    v.update(|w, cx| {
+        assert_ne!(w.find("confirm-cloud-queue").disabled(), Some(true));
+        assert!(w.find("cloud-queue-text").visible());
+        w.click("confirm-cloud-queue", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("confirm-cloud-queue").is_none());
+        assert_eq!(app.read(cx).conversation.draft(11), text);
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::ConfirmQueue{chat:11,generation,..}))if generation==g)
+    );
+    assert!(rx.try_recv().is_err());
+    p.revoke();
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(
+                Event::CloudDraft(E::QueueSettled {
+                    chat: 11,
+                    generation: g,
+                    outcome: O::NativeAccepted,
+                }),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+        assert!(w.find("cloud-queue-result").visible());
+        assert_eq!(app.read(cx).conversation.draft(11), text);
+        assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), text);
+        w.click("close-cloud-draft", cx);
+        w.render_frame(cx);
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::Dismiss{generation}))if generation==g)
+    );
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn native_cloud_queue_ui_existing_native_draft_never_offers_replacement(cx: &mut TestAppContext) {
+    let (app, mut v, rx) = active(cx);
+    v.update(|w, cx| app.update(cx, |ui, cx| ui.receive(status(vec![]), w, cx)));
+    v.simulate_input("Local typed text");
+    let (g, p) = open(&app, &mut v, &rx);
+    preview(&app, &mut v, g, native("Existing cloud text"));
+    v.update(|w, cx| {
+        assert!(w.try_find("review-cloud-queue").is_none());
+        assert_eq!(w.find("copy-cloud-draft").disabled(), Some(true));
+        assert_eq!(app.read(cx).conversation.draft(11), "Local typed text");
+        w.click("close-cloud-draft", cx);
+        w.render_frame(cx);
+    });
+    assert!(!p.active());
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::Dismiss{generation}))if generation==g)
+    );
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn native_cloud_queue_ui_changed_local_text_revokes_confirm_and_never_clears_input(
+    cx: &mut TestAppContext,
+) {
+    let (app, mut v, rx) = active(cx);
+    v.update(|w, cx| app.update(cx, |ui, cx| ui.receive(status(vec![]), w, cx)));
+    let (g, p) = prepare_ui_queue(&app, &mut v, &rx, "Initial local text");
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.conversation.record_edit(11, "New local revision".into());
+            ui.sync_composer(11, w, cx);
+            ui.reconcile_cloud_queue_text(cx);
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("confirm-cloud-queue").is_none());
+        assert!(w.find("cloud-queue-result").visible());
+        assert_eq!(app.read(cx).conversation.draft(11), "New local revision");
+    });
+    assert!(!p.active());
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::Dismiss{generation}))if generation==g)
+    );
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn compact_large_cloud_queue_review_disclosure_and_action_visible(cx: &mut TestAppContext) {
+    use telegram_core::cloud_draft::QueueOutcome as O;
+    let (app, mut v, rx) = active(cx);
+    v.update(|w, cx| {
+        w.activate_window();
+        crate::theme::InterfaceScale::Large.apply(cx);
+        app.update(cx, |ui, cx| ui.receive(status(vec![]), w, cx));
+    });
+    cx.run_until_parked();
+    v.simulate_resize(size(px(460.), px(620.)));
+    v.simulate_accessibility_activation();
+    let text = (1..=12)
+        .map(|i| format!("Local planning line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (g, p) = prepare_ui_queue(&app, &mut v, &rx, &text);
+    v.update(|w, cx| {
+        for id in [
+            "cloud-queue-text",
+            "confirm-cloud-queue",
+            "close-cloud-draft",
+        ] {
+            let b = w.find(id).bounds();
+            assert!(
+                b.origin.x >= px(0.)
+                    && b.origin.y >= px(0.)
+                    && b.right() <= px(460.)
+                    && b.bottom() <= px(620.),
+                "{id}: {b:?}"
+            );
+        }
+        w.click("confirm-cloud-queue", cx);
+        w.render_frame(cx);
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::ConfirmQueue{generation,..}))if generation==g)
+    );
+    p.revoke();
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.receive(
+                Event::CloudDraft(E::QueueSettled {
+                    chat: 11,
+                    generation: g,
+                    outcome: O::Unverified(
+                        "Server synchronization is unconfirmed. Sedge will not retry.".into(),
+                    ),
+                }),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+        assert!(w.find("cloud-queue-result").visible());
+        assert_eq!(app.read(cx).conversation.draft(11), text);
+        assert!(w.try_find("confirm-cloud-queue").is_none());
+    });
+    assert!(rx.try_recv().is_err());
+}
+#[gpui_kit::test]
+fn revoked_stale_cloud_copy_keeps_typed_local_and_new_native_sidebar_position(
+    cx: &mut TestAppContext,
+) {
+    let (app, mut v, rx) = active(cx);
+    v.update(|w, cx| app.update(cx, |ui, cx| ui.receive(status(vec![]), w, cx)));
+    let (g, p) = open(&app, &mut v, &rx);
+    let old = native("Stale native draft");
+    preview(&app, &mut v, g, old.clone());
+    v.update(|w, cx| {
+        w.click("copy-cloud-draft", cx);
+        w.render_frame(cx);
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Command::CloudDraft(C::Copy { .. }))
+    ));
+    p.revoke();
+    v.update(|w, cx| {
+        app.update(cx, |ui, cx| {
+            ui.conversation.record_edit(11, "New typed local".into());
+            ui.sync_composer(11, w, cx);
+            let mut current = chat(11, true);
+            current.title = "Design fixture".into();
+            current.can_send_reviewed_basic = true;
+            current.order = 90;
+            current.last_message = "Stable previous message".into();
+            let mut other = chat(22, false);
+            other.order = 20;
+            ui.receive(Event::Chats(vec![current, other]), w, cx);
+            ui.receive(
+                Event::CloudDraft(E::Copy {
+                    chat: 11,
+                    generation: g,
+                    draft: old,
+                }),
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+        let inbox = app.read(cx).inbox.read(cx);
+        let top = &inbox.delegate().listed_chats()[0];
+        assert_eq!(top.id, 11);
+        assert_eq!(top.last_message, "Stable previous message");
+        assert_eq!(app.read(cx).conversation.draft(11), "New typed local");
+    });
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::CloudDraft(C::Dismiss{generation}))if generation==g)
+    );
+    assert!(rx.try_recv().is_err());
+}
