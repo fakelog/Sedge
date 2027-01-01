@@ -12792,3 +12792,9 @@ mod profile_photo_ui_tests;
 
 #[path = "profile_photo_visual.rs"]
 mod profile_photo_visual;
+
+#[path = "chat_mute_ui_tests.rs"]
+mod chat_mute_ui_tests;
+
+#[path = "chat_mute_visual.rs"]
+mod chat_mute_visual;

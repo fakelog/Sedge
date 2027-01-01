@@ -580,6 +580,31 @@ impl Access {
                 })
         })
     }
+    pub(super) fn notification_chat_matches(&self, chat: i64, v: &Value) -> bool {
+        if typ(v) != "chat"
+            || v["id"].as_i64() != Some(chat)
+            || v["view_as_topics"] != false
+            || !self.notification_settings_allowed(chat)
+        {
+            return false;
+        }
+        let t = &v["type"];
+        match self.chats.get(&chat).map(|c| c.target) {
+            Some(Target::User(uid)) => {
+                typ(t) == "chatTypePrivate" && t["user_id"].as_i64() == Some(uid)
+            }
+            Some(Target::Basic(id)) => {
+                typ(t) == "chatTypeBasicGroup" && t["basic_group_id"].as_i64() == Some(id)
+            }
+            Some(Target::Super(id)) => {
+                typ(t) == "chatTypeSupergroup"
+                    && t["supergroup_id"].as_i64() == Some(id)
+                    && t["is_channel"].as_bool()
+                        == self.chats.get(&chat).and_then(|c| c.channel_type)
+            }
+            _ => false,
+        }
+    }
     pub(super) fn notification_settings_allowed(&self, chat: i64) -> bool {
         match self.chats.get(&chat).map(|c| c.target) {
             Some(Target::User(id)) => self.own > 0 && id > 0 && id != self.own,

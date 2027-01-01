@@ -242,6 +242,7 @@ enum Request {
     ThreadHistory(thread_state::Page),
     OrganizationQuery(organization::Target),
     OrganizationVerify(organization::Target),
+    ChatNotification(organization::chat_notification_change::Operation),
     OrganizationChange {
         target: organization::Target,
         action: crate::ChatOrganizationAction,
@@ -716,6 +717,7 @@ impl State {
             self.tick_group_creation();
             self.tick_member_add();
             self.tick_profile_photos();
+            self.tick_chat_notifications();
             self.recheck_members_scope();
             self.recheck_group_info_scope();
             self.recheck_contact_card_scope();
@@ -758,6 +760,7 @@ impl State {
                 && self.allow_native_album_dispatch(&request)
                 && self.allow_native_sticker_dispatch(&request)
                 && self.allow_peer_ads_dispatch(&request, now)
+                && self.allow_chat_notification_dispatch(&request)
                 && self.claim_reviewed_operation_dispatch(&request)
             {
                 self.mark_advanced_text_dispatch(&request);
@@ -1005,6 +1008,7 @@ impl State {
         self.tick_group_creation();
         self.tick_member_add();
         self.tick_profile_photos();
+        self.tick_chat_notifications();
         self.profile_photo_competing(&cmd);
         if let Command::ProfilePhotos(c) = cmd {
             self.profile_photo_command(c);
@@ -2276,6 +2280,7 @@ impl State {
         self.close_group_creation_session();
         self.close_member_add_session();
         self.close_profile_photos_session();
+        self.close_chat_notifications();
         self.finish_poll_voters("Telegram session closed.");
         self.end_cache(crate::media::cache_removal::Status::Unavailable);
         self.finish_sponsored_session();
@@ -2622,6 +2627,7 @@ impl State {
                 self.reaction_refresh(mutation, revision, v)
             }
             Request::OrganizationQuery(target) => self.organization_query_reply(target, v),
+            Request::ChatNotification(op) => self.chat_notification_reply(op, v),
             Request::OrganizationVerify(target) => self.organization_verify_reply(target, v),
             Request::OrganizationChange { target, action } => {
                 self.organization_change_reply(target, action, v)
@@ -3010,6 +3016,7 @@ impl State {
         self.tick_group_creation();
         self.tick_member_add();
         self.tick_profile_photos();
+        self.tick_chat_notifications();
         self.recheck_poll_voters();
         self.recheck_quote_review();
         self.recheck_contact_card_scope();

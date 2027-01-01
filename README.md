@@ -160,7 +160,12 @@ restart reconciliation have not been qualified.
   from explicitly chosen loaded chats, server chat, in-chat and cross-chat message search, history,
   live updates, drafts, formatted text, replies, reviewed rich-text edits and scoped
   deletion with refreshed permissions. Chat actions cover archive/unarchive,
-  list-specific pins, explicit mark read/unread and mute/default overrides.
+  list-specific pins, explicit mark read/unread and per-chat notifications:
+  indefinite mute, reviewed 1-hour/8-hour/1-day/1-week mute, explicit unmute,
+  and the inherited chat-type default. Complete native setting objects are
+  checked before the write and the requested mute state is checked on readback;
+  expiration is handled by TDLib, not an application timer. Server sync and
+  authenticated acceptance remain NOT_RUN.
   An own ordinary server text message can be edited after two exact native
   source/permission checks. The editor keeps bold, italic, underline, strike,
   code and spoilers in a separate draft with UTF-16 native entity ranges;

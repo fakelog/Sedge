@@ -962,11 +962,48 @@ pub enum ChatList {
     Archive,
     Folder(i32),
 }
+/// Bounded timed notification overrides; no arbitrary duration reaches TDLib.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteDuration {
+    Hour,
+    EightHours,
+    Day,
+    Week,
+}
+impl MuteDuration {
+    pub const ALL: [Self; 4] = [Self::Hour, Self::EightHours, Self::Day, Self::Week];
+    pub const fn seconds(self) -> i32 {
+        match self {
+            Self::Hour => 3600,
+            Self::EightHours => 8 * 3600,
+            Self::Day => 86400,
+            Self::Week => 7 * 86400,
+        }
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hour => "1 hour",
+            Self::EightHours => "8 hours",
+            Self::Day => "1 day",
+            Self::Week => "1 week",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationChoice {
     Mute,
+    MuteFor(MuteDuration),
     Unmute,
     Default,
+}
+impl NotificationChoice {
+    pub(crate) fn wire_mute_for(self) -> i32 {
+        match self {
+            Self::Mute => i32::MAX,
+            Self::MuteFor(d) => d.seconds(),
+            Self::Unmute | Self::Default => 0,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatOrganizationAction {

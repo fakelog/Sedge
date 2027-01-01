@@ -3,10 +3,12 @@
 use super::{Request, State, error, kind, list, number};
 use crate::{
     ChatList, ChatOrganizationAction as Action, ChatOrganizationOutcome as Outcome, Event,
-    NotificationChoice,
+    MuteDuration, NotificationChoice,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+#[path = "chat_notification_change.rs"]
+pub(super) mod chat_notification_change;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Target {
@@ -35,10 +37,11 @@ pub(super) struct Organization {
     selected: Option<Grant>,
     details: HashMap<i64, Details>,
     uncertain: HashSet<i64>,
+    notifications: HashMap<i64, chat_notification_change::Work>,
 }
 impl Organization {
     pub(super) fn switch_busy(&self) -> bool {
-        !self.uncertain.is_empty()
+        !self.uncertain.is_empty() || !self.notifications.is_empty()
     }
 
     fn invalidate(&mut self) -> Option<Target> {
@@ -199,11 +202,12 @@ impl State {
         self.organization_busy(chat)
     }
     fn organization_busy(&self, chat: i64) -> bool {
-        self.pending.values().any(|r| match r {
-            Request::OrganizationChange { target, .. }
-            | Request::OrganizationRefresh { target, .. } => target.chat == chat,
-            _ => false,
-        })
+        self.organization.notifications.contains_key(&chat)
+            || self.pending.values().any(|r| match r {
+                Request::OrganizationChange { target, .. }
+                | Request::OrganizationRefresh { target, .. } => target.chat == chat,
+                _ => false,
+            })
     }
     fn organization_active(&self, target: Target) -> bool {
         self.ready_for_actions()
@@ -315,20 +319,25 @@ impl State {
         {
             actions.push(Action::MarkRead);
         }
-        if self.access.notification_settings_allowed(chat.id)
+        if self.access.known_own_user().is_some()
+            && self.access.notification_settings_allowed(chat.id)
+            && details.view_as_topics == Some(false)
             && let Some(settings) = details.notification.as_ref()
         {
-            if settings["use_default_mute_for"] == true {
-                actions.push(Action::Notifications(NotificationChoice::Mute));
+            let default = settings["use_default_mute_for"] == true;
+            let remaining = number(&settings["mute_for"]);
+            if default || remaining > 0 {
                 actions.push(Action::Notifications(NotificationChoice::Unmute));
-            } else {
-                actions.push(Action::Notifications(
-                    if number(&settings["mute_for"]) > 0 {
-                        NotificationChoice::Unmute
-                    } else {
-                        NotificationChoice::Mute
-                    },
-                ));
+            }
+            // Timed overrides are always an explicit choice, including for a
+            // chat already muted. The native indefinite right remains distinct.
+            if default || remaining <= 366 * 86400 {
+                actions.push(Action::Notifications(NotificationChoice::Mute));
+            }
+            actions.extend(
+                MuteDuration::ALL.map(|d| Action::Notifications(NotificationChoice::MuteFor(d))),
+            );
+            if !default {
                 actions.push(Action::Notifications(NotificationChoice::Default));
             }
         }
@@ -425,6 +434,10 @@ impl State {
             return;
         }
         self.organization.selected = None;
+        if let Action::Notifications(choice) = action {
+            self.begin_chat_notification(requested, choice);
+            return;
+        }
         let details = &self.organization.details[&chat];
         let wire = match action {
             Action::MoveTo(destination) => {
@@ -451,27 +464,8 @@ impl State {
                 // the manually marked-unread flag.
                 json!({"@type":"viewMessages","chat_id":chat,"message_ids":[latest],"source":{"@type":"messageSourceChatHistory"},"force_read":true})
             }
-            Action::Notifications(choice) => {
-                let Some(mut settings) = details.notification.clone() else {
-                    return;
-                };
-                if !self.access.notification_settings_allowed(chat) {
-                    self.organization_result(
-                        requested,
-                        action,
-                        Outcome::Failed(
-                            "Notification settings are unavailable for this chat.".into(),
-                        ),
-                    );
-                    return;
-                }
-                settings["use_default_mute_for"] = json!(choice == NotificationChoice::Default);
-                settings["mute_for"] = json!(if choice == NotificationChoice::Mute {
-                    i32::MAX
-                } else {
-                    0
-                });
-                json!({"@type":"setChatNotificationSettings","chat_id":chat,"notification_settings":settings})
+            Action::Notifications(_) => {
+                unreachable!("notification changes have their own reviewed owner")
             }
         };
         self.request(

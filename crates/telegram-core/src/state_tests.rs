@@ -1421,38 +1421,91 @@ fn manual_mark_read_never_submits_known_view_once_or_expired_latest() {
         }
     )));
 }
-#[test]
-fn notification_action_preserves_every_unrelated_setting_and_rejects_saved_messages() {
-    use crate::{ChatOrganizationAction as A, NotificationChoice as N};
-    let mut s = org_fixture();
-    let actions = org_inspect(&mut s, 11, ChatList::Main, 1, vec![]);
-    assert!(actions.contains(&A::Notifications(N::Mute)));
-    assert!(actions.contains(&A::Notifications(N::Unmute)));
-    org_change(&mut s, 11, ChatList::Main, 1, A::Notifications(N::Mute));
-    let req = s.requests.last().unwrap();
-    let mut expected = org_settings();
-    expected["use_default_mute_for"] = json!(false);
-    expected["mute_for"] = json!(i32::MAX);
-    assert_eq!(req["@type"], "setChatNotificationSettings");
-    assert_eq!(req["notification_settings"], expected);
-    reply(&mut s, "setChatNotificationSettings", json!({"@type":"ok"}));
-    let mut updated = org_chat(
+fn notification_wire(s: &mut State, name: &str) -> Value {
+    while let Some(q) = s.next_native_request() {
+        if kind(&q) == name {
+            return q;
+        }
+        assert_ne!(
+            kind(&q),
+            "setChatNotificationSettings",
+            "unexpected notification write"
+        );
+    }
+    panic!("missing native {name}");
+}
+fn notification_chat(settings: Value) -> Value {
+    let mut chat = org_chat(
         11,
         vec![org_position(ChatList::Main, "789", false)],
         0,
         false,
     );
-    updated["notification_settings"] = expected;
-    reply(&mut s, "getChat", updated);
+    chat["notification_settings"] = settings;
+    chat
+}
+fn notification_fixture() -> State {
+    let mut s = org_fixture();
+    s.consume(json!({"@type":"updateOption","name":"my_id","value":{"@type":"optionValueInteger","value":"900"}}));
+    s
+}
+fn notification_reply(s: &mut State, name: &str, value: Value) {
+    let q = notification_wire(s, name);
+    wire_reply(s, &q, value);
+}
+#[test]
+fn notification_action_preserves_every_unrelated_setting_and_rejects_saved_messages() {
+    use crate::{
+        ChatOrganizationAction as A, ChatOrganizationOutcome as O, NotificationChoice as N,
+    };
+    let mut s = notification_fixture();
+    let actions = org_inspect(&mut s, 11, ChatList::Main, 1, vec![]);
+    assert!(actions.contains(&A::Notifications(N::Mute)));
+    assert!(actions.contains(&A::Notifications(N::Unmute)));
+    org_change(&mut s, 11, ChatList::Main, 1, A::Notifications(N::Mute));
+    notification_reply(&mut s, "getChat", notification_chat(org_settings()));
+    let req = notification_wire(&mut s, "setChatNotificationSettings");
+    let mut expected = org_settings();
+    expected["use_default_mute_for"] = json!(false);
+    expected["mute_for"] = json!(i32::MAX);
+    assert_eq!(req["notification_settings"], expected);
+    wire_reply(&mut s, &req, json!({"@type":"ok"}));
+    const NOW: i64 = 1_800_000_000;
+    let clock = notification_wire(&mut s, "getOption");
+    assert_eq!(clock["name"], "unix_time");
+    wire_reply(
+        &mut s,
+        &clock,
+        json!({"@type":"optionValueInteger","value":NOW.to_string()}),
+    );
+    // Native TDLib reports remaining seconds, not the saturated input value.
+    expected["mute_for"] = json!(i64::from(i32::MAX) - NOW);
+    notification_reply(&mut s, "getChat", notification_chat(expected.clone()));
+    assert!(matches!(
+        s.events.back(),
+        Some(Event::ChatOrganizationResult {
+            outcome: O::Applied,
+            ..
+        })
+    ));
     assert!(
         org_inspect(&mut s, 11, ChatList::Main, 2, vec![]).contains(&A::Notifications(N::Default))
     );
     org_change(&mut s, 11, ChatList::Main, 2, A::Notifications(N::Default));
-    assert_eq!(
-        s.requests.last().unwrap()["notification_settings"]["use_default_mute_for"],
-        true
-    );
-    // Saved Messages belongs to the current user; TDLib does not permit changes.
+    notification_reply(&mut s, "getChat", notification_chat(expected));
+    let q = notification_wire(&mut s, "setChatNotificationSettings");
+    assert_eq!(q["notification_settings"], org_settings());
+    wire_reply(&mut s, &q, json!({"@type":"ok"}));
+    notification_reply(&mut s, "getChat", notification_chat(org_settings()));
+    assert!(matches!(
+        s.events.back(),
+        Some(Event::ChatOrganizationResult {
+            outcome: O::Applied,
+            ..
+        })
+    ));
+    // A separate synthetic self-account fixture: native TDLib disallows Saved Messages.
+    let mut s = ready();
     s.consume(json!({"@type":"updateOption","name":"my_id","value":{"@type":"optionValueInteger","value":"77"}}));
     let mut saved = org_chat(
         77,
@@ -1463,20 +1516,13 @@ fn notification_action_preserves_every_unrelated_setting_and_rejects_saved_messa
     saved["type"] = json!({"@type":"chatTypePrivate","user_id":77});
     s.consume(json!({"@type":"updateNewChat","chat":saved}));
     s.command(Command::OpenChat(77));
-    let actions = org_inspect(&mut s, 77, ChatList::Main, 3, vec![]);
+    let actions = org_inspect(&mut s, 77, ChatList::Main, 1, vec![]);
     assert!(!actions.iter().any(|a| matches!(a, A::Notifications(_))));
-    let count = s
-        .requests
-        .iter()
-        .filter(|r| r["@type"] == "setChatNotificationSettings")
-        .count();
-    org_change(&mut s, 77, ChatList::Main, 3, A::Notifications(N::Mute));
-    assert_eq!(
-        s.requests
+    org_change(&mut s, 77, ChatList::Main, 1, A::Notifications(N::Mute));
+    assert!(
+        !s.requests
             .iter()
-            .filter(|r| r["@type"] == "setChatNotificationSettings")
-            .count(),
-        count
+            .any(|r| kind(r) == "setChatNotificationSettings")
     );
 }
 
@@ -2875,3 +2921,6 @@ mod member_add_tests;
 
 #[path = "profile_photo_tests.rs"]
 mod profile_photo_tests;
+
+#[path = "chat_notification_tests.rs"]
+mod chat_notification_tests;

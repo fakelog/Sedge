@@ -10,7 +10,7 @@ method alone is not an implemented feature.
 | Domain | Acceptance target |
 |---|---|
 | Account/session | Phone/QR/2FA/email states, account recovery, reconnect, logout, account switching, expiration and private session storage |
-| Daily messaging | Main/archive/folders, pins, unread and read receipts, search, history pagination, forum topics/comments, reply/edit/delete/forward, drafts, UTF-16 entities, typing, mute |
+| Daily messaging | Main/archive/folders, pins, unread and read receipts, search, history pagination, forum topics/comments, reply/edit/delete/forward, drafts, UTF-16 entities, typing, bounded timed mute/unmute/default (current native readback; authenticated NOT_RUN) |
 | Media | Photo/video/file/album, upload and download, progress/cancel, audio and voice/video notes, stickers/GIF, reactions, polls, location; local playback and permission checks |
 | Community | Contacts, profile, group/channel management, topics, invites, permissions, admin rights, scheduled and silent posts |
 | Desktop integration | Notifications, settings, privacy and blocked users, active sessions, shortcut/navigation/accessibility, theme, export |
