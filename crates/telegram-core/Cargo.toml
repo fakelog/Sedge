@@ -1,0 +1,28 @@
+[package]
+name = "telegram-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+native-voice = ["dep:cc", "dep:pkg-config"]
+native-video = ["dep:cc", "dep:pkg-config"]
+test-fixtures = []
+
+[dependencies]
+async-channel = "=2.5.0"
+serde_json = "1"
+url = "=2.5.9"
+libloading = "=0.8.9"
+base64 = "=0.23.1"
+getrandom = "=0.3.4"
+zeroize = "=1.9.2"
+ring = "=0.17.14"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = { version = "=1.16.0", optional = true }
+pkg-config = { version = "=0.3.34", optional = true }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sedge
+GenericName=Unofficial Telegram Client
+Comment=An independent desktop client for the Telegram API
+Exec=sedge-desktop
+Icon=io.github.fakelog.Sedge
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
